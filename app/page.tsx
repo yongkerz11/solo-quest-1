@@ -6423,11 +6423,22 @@ export default function Page() {
     return undefined
   }
 
+  const computeAccountFlow = (accId: string, accounts: FinanceBankAccount[]) => {
+    const accLogs = financeVault.logs.filter((l) => resolveLogAccountId(l, accounts) === accId)
+    const inflow = accLogs.filter((l) => l.type === 'income').reduce((s, l) => s + l.amount, 0)
+    const outflow = accLogs
+      .filter((l) => l.type === 'expense' || l.type === 'saving')
+      .reduce((s, l) => s + l.amount, 0)
+    return { inflow, outflow, net: inflow - outflow }
+  }
+
   const handleOpenAccountsSheet = () => {
     const accs = getVaultAccounts(financeVault)
     const drafts: Record<string, string> = {}
     accs.forEach((a) => {
-      drafts[a.id] = a.initialBalance > 0 ? formatDigitsWithDots(a.initialBalance) : ''
+      const { net } = computeAccountFlow(a.id, accs)
+      const currentLiveBalance = Math.max(0, a.initialBalance + net)
+      drafts[a.id] = currentLiveBalance > 0 ? formatDigitsWithDots(currentLiveBalance) : ''
     })
     setAccountBalanceDrafts(drafts)
     setNewAccountNameDraft('')
@@ -6436,16 +6447,21 @@ export default function Page() {
 
   const handleSaveBankAccounts = () => {
     const accs = getVaultAccounts(financeVault)
-    const updated = accs.map((a) => ({
-      ...a,
-      initialBalance: parseFormattedDigits(accountBalanceDrafts[a.id] ?? a.initialBalance),
-    }))
+    const updated = accs.map((a) => {
+      const { net } = computeAccountFlow(a.id, accs)
+      const desiredCurrentBalance = parseFormattedDigits(accountBalanceDrafts[a.id] ?? 0)
+      // Set initialBalance so that (initialBalance + net) === desiredCurrentBalance!
+      return {
+        ...a,
+        initialBalance: desiredCurrentBalance - net,
+      }
+    })
     persistFinanceVault({
       ...financeVault,
       accounts: updated,
     })
     setActiveFinanceSheet(null)
-    showToast('Saldo awal rekening berhasil disimpan!')
+    showToast('Saldo Mandiri & BCA berhasil disinkronkan!')
   }
 
   const handleAddBankAccount = () => {
@@ -8823,21 +8839,16 @@ export default function Page() {
     const parsedQuickAmount = parseFormattedDigits(financeAmountInput)
     const isTodayOrPast = targetDateIso <= getLocalIsoDate()
 
-    // Live projected remaining wallet balance for Schedule Glass badge
-    const activeMonthPrefix = targetDateIso.slice(0, 7)
-    const monthLogs = financeVault.logs.filter((l) => l.dateIso.startsWith(activeMonthPrefix))
-    const monthlyExtraIncome = monthLogs
-      .filter((l) => l.type === 'income')
-      .reduce((acc, l) => acc + l.amount, 0)
-    const monthlyExpenseTotal = monthLogs
-      .filter((l) => l.type === 'expense')
-      .reduce((acc, l) => acc + l.amount, 0)
-    const monthlySavedTotal = monthLogs
-      .filter((l) => l.type === 'saving')
-      .reduce((acc, l) => acc + l.amount, 0)
+    // Live projected bank balance (Mandiri + BCA, or selected bank) for Schedule Glass badge
+    const drawerAccounts = getVaultAccounts(financeVault)
+    const selectedAccountObj = financeSelectedAccountId
+      ? drawerAccounts.find((a) => a.id === financeSelectedAccountId)
+      : undefined
     const currentDompet = Math.max(
       0,
-      financeVault.monthlyIncome + monthlyExtraIncome - monthlyExpenseTotal - monthlySavedTotal
+      selectedAccountObj
+        ? selectedAccountObj.initialBalance + computeAccountFlow(selectedAccountObj.id, drawerAccounts).net
+        : drawerAccounts.reduce((sum, a) => sum + a.initialBalance + computeAccountFlow(a.id, drawerAccounts).net, 0)
     )
     const projectedDompet =
       financeLogType === 'income'
@@ -9331,7 +9342,7 @@ export default function Page() {
                         Smart Calculation
                       </span>
                       <span style={{ fontSize: '10px', fontWeight: 700, color: '#cbd5e1', fontVariantNumeric: 'tabular-nums' }}>
-                        Dari Dompet: <strong style={{ color: '#ffffff' }}>{formatRupiah(currentDompet)}</strong>
+                        Saldo Rekening: <strong style={{ color: '#ffffff' }}>{formatRupiah(currentDompet)}</strong>
                       </span>
                     </div>
 
@@ -9586,9 +9597,7 @@ export default function Page() {
       .reduce((acc, l) => acc + l.amount, 0)
 
     const totalBudgetPool = financeVault.monthlyIncome + monthlyExtraIncome
-    const sisaUangPegangan = totalBudgetPool - monthlyExpenseTotal - monthlySavedTotal
     const totalGoalsSaved = financeVault.goals.reduce((acc, g) => acc + g.savedAmount, 0)
-    const totalUangAku = Math.max(0, sisaUangPegangan) + totalGoalsSaved
     const rankTint = `rgba(${currentRankTier.primaryRgb}, 0.13)`
     const parsedQuickAmount = parseFormattedDigits(financeAmountInput)
 
@@ -9607,6 +9616,7 @@ export default function Page() {
         count: accLogs.length,
       }
     })
+    const totalUangAku = accountStats.reduce((sum, a) => sum + a.balance, 0)
 
     const filteredLogs = financeVault.logs.filter((l) => {
       const matchType = financeHistoryFilter === 'all' ? true : l.type === financeHistoryFilter
@@ -10061,13 +10071,14 @@ export default function Page() {
             style={{
               fontSize: '26px',
               fontWeight: 900,
-              color: '#ffffff',
+              color: totalUangAku < 0 ? '#fda4af' : '#ffffff',
               marginTop: '3px',
               letterSpacing: '-0.02em',
               fontVariantNumeric: 'tabular-nums',
             }}
           >
-            {formatRupiah(totalUangAku)}
+            {totalUangAku < 0 ? '-' : ''}
+            {formatRupiah(Math.abs(totalUangAku))}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
@@ -10155,8 +10166,8 @@ export default function Page() {
             }}
           >
             <div>
-              <span style={{ display: 'block', fontSize: '8.5px', color: '#94a3b8' }}>Dompet</span>
-              <strong style={{ color: currentRankTier.primaryColor }}>{formatRupiah(Math.max(0, sisaUangPegangan))}</strong>
+              <span style={{ display: 'block', fontSize: '8.5px', color: '#94a3b8' }}>Masuk</span>
+              <strong style={{ color: '#7dd3fc' }}>{formatRupiah(monthlyExtraIncome)}</strong>
             </div>
             <div style={{ width: '1px', height: '20px', background: 'rgba(255,255,255,0.1)' }} />
             <div>
@@ -12227,10 +12238,10 @@ export default function Page() {
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                       <div>
                         <strong style={{ display: 'block', fontSize: '14px', fontWeight: 900, color: '#ffffff' }}>
-                          Atur Saldo Rekening Bank
+                          Sinkronkan Saldo Mandiri &amp; BCA
                         </strong>
                         <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>
-                          Atur saldo awal Mandiri &amp; BCA — transaksi baru otomatis menambah/mengurangi
+                          Masukkan saldo persis di Livin&apos; / BCA sekarang — otomatis jadi patokan!
                         </span>
                       </div>
                       <button
@@ -12246,8 +12257,6 @@ export default function Page() {
                       {accountStats.map((acc) => {
                         const accent = acc.color || currentRankTier.primaryColor
                         const draftVal = accountBalanceDrafts[acc.id] ?? ''
-                        const previewInitial = parseFormattedDigits(draftVal)
-                        const previewBalance = previewInitial + acc.inflow - acc.outflow
                         return (
                           <div
                             key={acc.id}
@@ -12266,8 +12275,8 @@ export default function Page() {
                                 <span style={{ width: '7px', height: '7px', borderRadius: '999px', background: accent }} />
                                 {acc.name}
                               </span>
-                              <span style={{ fontSize: '10px', fontWeight: 700, color: '#cbd5e1', fontVariantNumeric: 'tabular-nums' }}>
-                                Saldo live: <strong style={{ color: '#ffffff' }}>{formatRupiah(previewBalance)}</strong>
+                              <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#94a3b8' }}>
+                                {acc.count} transaksi tercatat
                               </span>
                             </div>
 
@@ -12282,7 +12291,7 @@ export default function Page() {
                                 border: '1px solid rgba(255,255,255,0.12)',
                               }}
                             >
-                              <span style={{ fontSize: '11px', fontWeight: 800, color: '#94a3b8' }}>Saldo Awal Rp</span>
+                              <span style={{ fontSize: '11px', fontWeight: 800, color: '#94a3b8' }}>Saldo Sekarang Rp</span>
                               <input
                                 type="text"
                                 inputMode="numeric"
@@ -19962,27 +19971,46 @@ export default function Page() {
                                   )}
                                 </div>
 
-                                {/* 2. MINI WALLET SUMMARY (DOMPET • TABUNGAN • KELUAR) */}
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
-                                  <div style={{ padding: '12px 10px', borderRadius: '13px', background: 'rgba(7, 10, 22, 0.85)', border: '1px solid rgba(255,255,255,0.08)', textAlign: 'center' }}>
-                                    <span style={{ display: 'block', fontSize: '9.5px', color: '#94a3b8', fontWeight: 700, marginBottom: '3px' }}>Dompet</span>
-                                    <strong style={{ fontSize: '12px', color: currentRankTier.primaryColor, fontVariantNumeric: 'tabular-nums' }}>
-                                      {formatRupiah(flipDompet)}
-                                    </strong>
-                                  </div>
-                                  <div style={{ padding: '12px 10px', borderRadius: '13px', background: 'rgba(7, 10, 22, 0.85)', border: '1px solid rgba(255,255,255,0.08)', textAlign: 'center' }}>
-                                    <span style={{ display: 'block', fontSize: '9.5px', color: '#94a3b8', fontWeight: 700, marginBottom: '3px' }}>Tabungan</span>
-                                    <strong style={{ fontSize: '12px', color: '#6ee7b7', fontVariantNumeric: 'tabular-nums' }}>
-                                      {formatRupiah(flipTotalGoalsSaved)}
-                                    </strong>
-                                  </div>
-                                  <div style={{ padding: '12px 10px', borderRadius: '13px', background: 'rgba(7, 10, 22, 0.85)', border: '1px solid rgba(255,255,255,0.08)', textAlign: 'center' }}>
-                                    <span style={{ display: 'block', fontSize: '9.5px', color: '#94a3b8', fontWeight: 700, marginBottom: '3px' }}>Keluar Bln Ini</span>
-                                    <strong style={{ fontSize: '12px', color: '#fcd34d', fontVariantNumeric: 'tabular-nums' }}>
-                                      {formatRupiah(flipExpenseTotal)}
-                                    </strong>
-                                  </div>
-                                </div>
+                                {/* 2. MINI BANK SUMMARY (MANDIRI • BCA • KELUAR BLN INI) */}
+                                {(() => {
+                                  const flipAccs = getVaultAccounts(financeVault)
+                                  const mandiriAcc = flipAccs.find((a) => /mandiri/i.test(a.name) || a.id === 'acc-mandiri') || flipAccs[0]
+                                  const bcaAcc = flipAccs.find((a) => /bca/i.test(a.name) || a.id === 'acc-bca') || flipAccs[1]
+                                  const mandiriBal = mandiriAcc
+                                    ? mandiriAcc.initialBalance + computeAccountFlow(mandiriAcc.id, flipAccs).net
+                                    : 0
+                                  const bcaBal = bcaAcc
+                                    ? bcaAcc.initialBalance + computeAccountFlow(bcaAcc.id, flipAccs).net
+                                    : 0
+                                  return (
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                                      <div style={{ padding: '12px 10px', borderRadius: '13px', background: 'rgba(7, 10, 22, 0.85)', border: '1px solid rgba(251, 191, 36, 0.25)', textAlign: 'center' }}>
+                                        <span style={{ display: 'block', fontSize: '9.5px', color: '#fbbf24', fontWeight: 800, marginBottom: '3px' }}>
+                                          {mandiriAcc?.name || 'Mandiri'}
+                                        </span>
+                                        <strong style={{ fontSize: '12px', color: '#ffffff', fontVariantNumeric: 'tabular-nums' }}>
+                                          {mandiriBal < 0 ? '-' : ''}
+                                          {formatRupiah(Math.abs(mandiriBal))}
+                                        </strong>
+                                      </div>
+                                      <div style={{ padding: '12px 10px', borderRadius: '13px', background: 'rgba(7, 10, 22, 0.85)', border: '1px solid rgba(56, 189, 248, 0.25)', textAlign: 'center' }}>
+                                        <span style={{ display: 'block', fontSize: '9.5px', color: '#38bdf8', fontWeight: 800, marginBottom: '3px' }}>
+                                          {bcaAcc?.name || 'BCA'}
+                                        </span>
+                                        <strong style={{ fontSize: '12px', color: '#ffffff', fontVariantNumeric: 'tabular-nums' }}>
+                                          {bcaBal < 0 ? '-' : ''}
+                                          {formatRupiah(Math.abs(bcaBal))}
+                                        </strong>
+                                      </div>
+                                      <div style={{ padding: '12px 10px', borderRadius: '13px', background: 'rgba(7, 10, 22, 0.85)', border: '1px solid rgba(255,255,255,0.08)', textAlign: 'center' }}>
+                                        <span style={{ display: 'block', fontSize: '9.5px', color: '#94a3b8', fontWeight: 700, marginBottom: '3px' }}>Keluar Bln Ini</span>
+                                        <strong style={{ fontSize: '12px', color: '#fcd34d', fontVariantNumeric: 'tabular-nums' }}>
+                                          {formatRupiah(flipExpenseTotal)}
+                                        </strong>
+                                      </div>
+                                    </div>
+                                  )
+                                })()}
 
                                 {/* 3. QUICK ACTIONS */}
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
