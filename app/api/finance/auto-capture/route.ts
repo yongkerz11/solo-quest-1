@@ -249,7 +249,7 @@ export async function POST(request: Request) {
     const contentType = request.headers.get('content-type') || ''
     let token = ''
     let rawText = ''
-    let overrideType: 'expense' | 'income' | undefined
+    let overrideType: 'expense' | 'income' | 'transfer' | undefined
     let overrideAmount: number | undefined
     let overrideNote: string | undefined
     let dryRun = false
@@ -258,7 +258,7 @@ export async function POST(request: Request) {
       const body = await request.json()
       token = String(body?.token || request.headers.get('x-capture-token') || '').trim()
       rawText = String(body?.text || body?.ocrText || body?.content || body?.message || '').trim()
-      if (body?.type === 'expense' || body?.type === 'income') overrideType = body.type
+      if (body?.type === 'expense' || body?.type === 'income' || body?.type === 'transfer') overrideType = body.type
       if (typeof body?.amount === 'number' && body.amount > 0) overrideAmount = Math.round(body.amount)
       if (typeof body?.note === 'string' && body.note.trim()) overrideNote = body.note.trim()
       dryRun = Boolean(body?.dryRun)
@@ -306,8 +306,19 @@ export async function POST(request: Request) {
 
     const vault = await loadCloudVaultServer(tokenRec.userId)
     const vaultAccounts = vault.accounts && vault.accounts.length > 0 ? vault.accounts : DEFAULT_FINANCE_ACCOUNTS
-    const accountId = matchAccountId(vaultAccounts, parsed?.sourceApp || '', rawText)
+    const accountId = matchAccountId(vaultAccounts, parsed?.fromBankHint || parsed?.sourceApp || '', rawText)
+    let toAccountId: string | undefined
+    if (finalType === 'transfer') {
+      toAccountId = parsed?.toBankHint
+        ? matchAccountId(vaultAccounts, parsed.toBankHint, parsed.toBankHint)
+        : undefined
+      if (!toAccountId || toAccountId === accountId) {
+        const other = vaultAccounts.find((a) => a.id !== accountId)
+        toAccountId = other?.id
+      }
+    }
     const matchedAccount = accountId ? vaultAccounts.find((a) => a.id === accountId) : undefined
+    const matchedToAccount = toAccountId ? vaultAccounts.find((a) => a.id === toAccountId) : undefined
     const bucketId =
       finalType === 'expense'
         ? matchBucketId(vault.buckets, `${finalNote} ${rawText}`, suggestedCat)
@@ -327,7 +338,7 @@ export async function POST(request: Request) {
     )
 
     if (duplicate && !dryRun) {
-      const sign = finalType === 'income' ? '+' : '-'
+      const sign = finalType === 'income' ? '+' : finalType === 'transfer' ? '' : '-'
       return NextResponse.json({
         ok: true,
         duplicate: true,
@@ -342,6 +353,7 @@ export async function POST(request: Request) {
       amount: finalAmount,
       bucketId,
       accountId,
+      toAccountId,
       note: finalNote,
       dateIso,
       createdAt: nowMs,
@@ -357,10 +369,19 @@ export async function POST(request: Request) {
       await saveCloudVaultServer(tokenRec.userId, tokenRec.username, nextVault)
     }
 
-    const sign = finalType === 'income' ? '+' : '-'
-    const dirLabel = finalType === 'income'
-      ? (matchedAccount ? `[Masuk • ${matchedAccount.name}]` : '[Masuk]')
-      : (matchedAccount ? `[Keluar • ${matchedAccount.name}]` : '[Keluar]')
+    const sign = finalType === 'income' ? '+' : finalType === 'transfer' ? '' : '-'
+    const dirLabel =
+      finalType === 'transfer'
+        ? matchedAccount && matchedToAccount
+          ? `[Pindah • ${matchedAccount.name} → ${matchedToAccount.name}]`
+          : '[Pindah]'
+        : finalType === 'income'
+          ? matchedAccount
+            ? `[Masuk • ${matchedAccount.name}]`
+            : '[Masuk]'
+          : matchedAccount
+            ? `[Keluar • ${matchedAccount.name}]`
+            : '[Keluar]'
     const bucketLabel = matchedBucket ? ` (${matchedBucket.name})` : ''
     const summary = `${dirLabel} ${sign}${formatRupiahShort(finalAmount)} • ${finalNote}${bucketLabel}`
 

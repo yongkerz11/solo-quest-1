@@ -331,11 +331,12 @@ export interface FinanceBankAccount {
 
 export interface FinanceLogItem {
   id: string
-  type: 'saving' | 'expense' | 'income'
+  type: 'saving' | 'expense' | 'income' | 'transfer'
   amount: number
   bucketId?: string
   goalId?: string
   accountId?: string
+  toAccountId?: string
   note: string
   dateIso: string
   createdAt: number

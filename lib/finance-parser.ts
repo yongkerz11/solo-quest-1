@@ -2,9 +2,11 @@ import type { FinanceBankAccount, FinanceBudgetBucket } from './supabase-sync'
 
 export interface ParsedFinanceReceipt {
   amount: number
-  type: 'expense' | 'income'
+  type: 'expense' | 'income' | 'transfer'
   merchant: string
   sourceApp: string
+  fromBankHint?: string
+  toBankHint?: string
   note: string
   suggestedBucketCategory: 'kebutuhan' | 'hiburan' | 'tabungan' | 'cicilan'
   confidence: 'high' | 'medium'
@@ -448,31 +450,67 @@ export function parseIndonesianFinanceText(
 
   const ownerNames = (options?.ownerNames || []).map((s) => s.trim()).filter((s) => s.length >= 3)
   let merchant = extractMerchant(lines, sourceApp, type)
+  let finalType: 'expense' | 'income' | 'transfer' = type
+  let fromBankHint: string | undefined
+  let toBankHint: string | undefined
+
+  const detectBankHintFromSnippet = (snippet: string): string | undefined => {
+    const l = snippet.toLowerCase()
+    if (/\bmandiri\b|livin/.test(l)) return 'mandiri'
+    if (/\bbca\b|mybca|blu/.test(l)) return 'bca'
+    if (/seabank|sea\s*bank/.test(l)) return 'seabank'
+    if (/gopay/.test(l)) return 'gopay'
+    if (/\bdana\b/.test(l)) return 'dana'
+    if (/\bovo\b/.test(l)) return 'ovo'
+    if (/jago/.test(l)) return 'jago'
+    return undefined
+  }
 
   if (ownerNames.length > 0) {
     const recipientIsOwner = matchesOwnerName(recipient, ownerNames)
     const senderIsOwner = matchesOwnerName(sender, ownerNames)
 
-    if (recipientIsOwner && !senderIsOwner) {
-      type = 'income'
+    if (recipientIsOwner && senderIsOwner) {
+      finalType = 'transfer'
+      fromBankHint = detectBankHintFromSnippet(sourceApp)
+      // Look at lines near Penerima/Tujuan to detect destination bank
+      const recIdx = lines.findIndex((l) => /^(penerima|tujuan|ke)\b/i.test(l))
+      if (recIdx >= 0) {
+        const nearRec = lines.slice(recIdx, recIdx + 4).join(' ')
+        toBankHint = detectBankHintFromSnippet(nearRec)
+      }
+      if (fromBankHint && toBankHint && fromBankHint !== toBankHint) {
+        const fLabel = fromBankHint === 'bca' ? 'BCA' : fromBankHint === 'mandiri' ? 'Mandiri' : fromBankHint
+        const tLabel = toBankHint === 'bca' ? 'BCA' : toBankHint === 'mandiri' ? 'Mandiri' : toBankHint
+        merchant = `Pindah ${fLabel} → ${tLabel}`
+      } else {
+        merchant = 'Pindah Antar Rekening'
+      }
+    } else if (recipientIsOwner && !senderIsOwner) {
+      finalType = 'income'
       merchant = sender ? `Dari ${sender}` : 'Transfer Masuk'
     } else if (senderIsOwner && !recipientIsOwner) {
-      type = 'expense'
+      finalType = 'expense'
       if (recipient) merchant = recipient
     }
   }
 
   const suggestedBucketCategory = suggestBucketCategory(`${merchant} ${normalized}`)
 
-  const prefix = sourceApp !== 'Auto-Capture' && !merchant.toLowerCase().includes(sourceApp.toLowerCase())
-    ? `${sourceApp} • ${merchant}`
-    : merchant
+  const prefix =
+    finalType === 'transfer'
+      ? merchant
+      : sourceApp !== 'Auto-Capture' && !merchant.toLowerCase().includes(sourceApp.toLowerCase())
+        ? `${sourceApp} • ${merchant}`
+        : merchant
 
   return {
     amount,
-    type,
+    type: finalType,
     merchant,
     sourceApp,
+    fromBankHint,
+    toBankHint,
     note: prefix.slice(0, 64),
     suggestedBucketCategory,
     confidence,
