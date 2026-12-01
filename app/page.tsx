@@ -2621,7 +2621,15 @@ export default function Page() {
   } | null>(null)
   const [financeVault, setFinanceVault] = useState<FinanceVaultState>(DEFAULT_FINANCE_VAULT)
   const [financeTab, setFinanceTab] = useState<'goals' | 'budget' | 'history'>('goals')
-  const [activeFinanceSheet, setActiveFinanceSheet] = useState<null | 'target' | 'log' | 'salary' | 'editGoal' | 'editBucket' | 'editLog'>(null)
+  const [activeFinanceSheet, setActiveFinanceSheet] = useState<null | 'target' | 'log' | 'salary' | 'editGoal' | 'editBucket' | 'editLog' | 'autoCapture'>(null)
+  const [autoCaptureToken, setAutoCaptureToken] = useState<string>('')
+  const [autoCaptureTokenLoading, setAutoCaptureTokenLoading] = useState<boolean>(false)
+  const [autoCaptureCopiedField, setAutoCaptureCopiedField] = useState<null | 'url' | 'token'>(null)
+  const [autoCaptureTestText, setAutoCaptureTestText] = useState<string>(
+    'GoPay\nPembayaran QRIS Berhasil\nTotal Pembayaran\nRp 35.000\nMerchant: Kopi Kenangan'
+  )
+  const [autoCaptureTestBusy, setAutoCaptureTestBusy] = useState<boolean>(false)
+  const [autoCaptureTestResult, setAutoCaptureTestResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [financeTargetDraftType, setFinanceTargetDraftType] = useState<'goal' | 'bucket'>('goal')
   const [financeHistoryFilter, setFinanceHistoryFilter] = useState<'all' | 'income' | 'expense' | 'saving'>('all')
   const [financeParticles, setFinanceParticles] = useState<Array<{ id: string; text: string }>>([])
@@ -4239,6 +4247,123 @@ export default function Page() {
       console.error(e)
     }
   }, [mounted, currentUser?.id])
+
+  // Auto-pull Finance Vault updates from Supabase Cloud (picks up iPhone Shortcuts Back Tap transactions!)
+  useEffect(() => {
+    if (!mounted || !currentUser?.id) return
+    let cancelled = false
+
+    const pullLatestCloudVault = async () => {
+      try {
+        const cloudVault = await fetchCloudFinanceVault(currentUser.id)
+        if (cancelled || !cloudVault) return
+        setFinanceVault((prev) => {
+          const prevUpdated = prev.updatedAt || 0
+          const cloudUpdated = cloudVault.updatedAt || 0
+          const hasNewLogs = cloudVault.logs.some((cl) => !prev.logs.some((pl) => pl.id === cl.id))
+          if (cloudUpdated <= prevUpdated && !hasNewLogs) return prev
+
+          // Merge any cloud-captured logs cleanly without dropping local edits
+          const mergedMap = new Map<string, FinanceLogItem>()
+          for (const item of [...cloudVault.logs, ...prev.logs]) {
+            if (!mergedMap.has(item.id)) mergedMap.set(item.id, item)
+          }
+          const mergedLogs = Array.from(mergedMap.values())
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+            .slice(0, 300)
+
+          const nextVault: FinanceVaultState =
+            cloudUpdated >= prevUpdated
+              ? { ...cloudVault, logs: mergedLogs }
+              : { ...prev, logs: mergedLogs, updatedAt: Math.max(prevUpdated, cloudUpdated) }
+
+          try {
+            localStorage.setItem(`solo_finance_vault_v1_${currentUser.id}`, JSON.stringify(nextVault))
+          } catch {}
+          return nextVault
+        })
+      } catch {}
+    }
+
+    pullLatestCloudVault()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pullLatestCloudVault()
+    }
+    window.addEventListener('focus', pullLatestCloudVault)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', pullLatestCloudVault)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [mounted, currentUser?.id, activeFinanceQuest])
+
+  const ensureAutoCaptureToken = async (rotate = false) => {
+    if (!currentUser?.id) return
+    setAutoCaptureTokenLoading(true)
+    try {
+      const url = `/api/finance/auto-capture?userId=${encodeURIComponent(currentUser.id)}&username=${encodeURIComponent(currentUser.username || '')}${rotate ? '&rotate=1' : ''}`
+      const res = await fetch(url, { cache: 'no-store' })
+      const data = await res.json()
+      if (data?.ok && data?.token) {
+        setAutoCaptureToken(data.token)
+      }
+    } catch (e) {
+      console.error('ensureAutoCaptureToken error:', e)
+    } finally {
+      setAutoCaptureTokenLoading(false)
+    }
+  }
+
+  const copyAutoCaptureText = async (field: 'url' | 'token', value: string) => {
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      setAutoCaptureCopiedField(field)
+      setTimeout(() => setAutoCaptureCopiedField(null), 1800)
+    } catch {}
+  }
+
+  const runAutoCaptureSimulator = async () => {
+    if (!autoCaptureToken || !autoCaptureTestText.trim()) return
+    setAutoCaptureTestBusy(true)
+    setAutoCaptureTestResult(null)
+    try {
+      const res = await fetch('/api/finance/auto-capture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: autoCaptureToken,
+          text: autoCaptureTestText.trim(),
+        }),
+      })
+      const data = await res.json()
+      if (data?.ok && data?.log) {
+        setAutoCaptureTestResult({ ok: true, text: data.summary || 'Transaksi berhasil dicatat!' })
+        setFinanceVault((prev) => {
+          if (prev.logs.some((l) => l.id === data.log.id)) return prev
+          const next: FinanceVaultState = {
+            ...prev,
+            logs: [data.log, ...prev.logs].slice(0, 300),
+            updatedAt: Date.now(),
+          }
+          try {
+            if (currentUser?.id) {
+              localStorage.setItem(`solo_finance_vault_v1_${currentUser.id}`, JSON.stringify(next))
+            }
+          } catch {}
+          return next
+        })
+      } else {
+        setAutoCaptureTestResult({ ok: false, text: data?.error || data?.summary || 'Gagal membaca nominal.' })
+      }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Koneksi gagal'
+      setAutoCaptureTestResult({ ok: false, text: msg })
+    } finally {
+      setAutoCaptureTestBusy(false)
+    }
+  }
 
   // Lenis smooth inertial scrolling + real-time 60fps scroll-linked morph header & 3D card uncurl
   useEffect(() => {
@@ -9790,6 +9915,35 @@ export default function Page() {
               <span>Gaji {financeVault.monthlyIncome > 0 ? formatRupiah(financeVault.monthlyIncome) : 'Rp 0'}</span>
               {!isFinanceViewOnly && <Pencil size={9} />}
             </button>
+            {!isFinanceViewOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoCaptureTestResult(null)
+                  setActiveFinanceSheet('autoCapture')
+                  if (!autoCaptureToken) {
+                    ensureAutoCaptureToken(false)
+                  }
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  background: `rgba(${currentRankTier.primaryRgb}, 0.16)`,
+                  border: `1px solid rgba(${currentRankTier.primaryRgb}, 0.44)`,
+                  color: currentRankTier.highlightColor,
+                  fontSize: '10px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+                title="Setup Ketuk Belakang iPhone 2x (Back Tap OCR) untuk catat struk otomatis"
+              >
+                <Zap size={9.5} fill="currentColor" />
+                <span>iPhone Auto</span>
+              </button>
+            )}
             {monthlyExtraIncome > 0 && (
               <span
                 style={{
@@ -11367,6 +11521,316 @@ export default function Page() {
                     </div>
                   </>
                 )}
+
+                {activeFinanceSheet === 'autoCapture' && (() => {
+                  const captureEndpoint =
+                    typeof window !== 'undefined' && window.location.origin.startsWith('http')
+                      ? `${window.location.origin}/api/finance/auto-capture`
+                      : 'https://solo-quest-1.vercel.app/api/finance/auto-capture'
+
+                  return (
+                    <>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                          <span
+                            style={{
+                              width: '24px',
+                              height: '24px',
+                              borderRadius: '8px',
+                              display: 'grid',
+                              placeItems: 'center',
+                              background: `rgba(${currentRankTier.primaryRgb}, 0.2)`,
+                              border: `1px solid rgba(${currentRankTier.primaryRgb}, 0.45)`,
+                              color: currentRankTier.highlightColor,
+                            }}
+                          >
+                            <Zap size={13} fill="currentColor" />
+                          </span>
+                          <div>
+                            <strong style={{ display: 'block', fontSize: '13.5px', fontWeight: 900, color: '#ffffff' }}>
+                              iPhone Auto-Capture (Back Tap 2x)
+                            </strong>
+                            <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>
+                              OCR bawaan iOS • 100% gratis &amp; langsung masuk Finance Vault
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveFinanceSheet(null)}
+                          style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          Tutup
+                        </button>
+                      </div>
+
+                      {/* 1. URL & Token Pribadi */}
+                      <div
+                        style={{
+                          padding: '11px 12px',
+                          borderRadius: '14px',
+                          background: 'rgba(4, 7, 16, 0.78)',
+                          border: `1px solid rgba(${currentRankTier.primaryRgb}, 0.25)`,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '9px',
+                        }}
+                      >
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                            <span style={{ fontSize: '9.5px', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em' }}>
+                              1. URL ENDPOINT (POST)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => copyAutoCaptureText('url', captureEndpoint)}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '3px 8px',
+                                borderRadius: '999px',
+                                background: `rgba(${currentRankTier.primaryRgb}, 0.16)`,
+                                border: `1px solid rgba(${currentRankTier.primaryRgb}, 0.4)`,
+                                color: currentRankTier.highlightColor,
+                                fontSize: '9.5px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {autoCaptureCopiedField === 'url' ? <Check size={10} /> : <Copy size={10} />}
+                              <span>{autoCaptureCopiedField === 'url' ? 'Tersalin' : 'Copy URL'}</span>
+                            </button>
+                          </div>
+                          <code
+                            style={{
+                              display: 'block',
+                              fontSize: '10px',
+                              color: '#e2e8f0',
+                              background: '#02040a',
+                              padding: '7px 9px',
+                              borderRadius: '9px',
+                              border: '1px solid rgba(255,255,255,0.08)',
+                              wordBreak: 'break-all',
+                            }}
+                          >
+                            {captureEndpoint}
+                          </code>
+                        </div>
+
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                            <span style={{ fontSize: '9.5px', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em' }}>
+                              2. TOKEN RAHASIA AKUNMU
+                            </span>
+                            <div style={{ display: 'flex', gap: '5px' }}>
+                              <button
+                                type="button"
+                                onClick={() => ensureAutoCaptureToken(true)}
+                                disabled={autoCaptureTokenLoading}
+                                style={{
+                                  padding: '3px 8px',
+                                  borderRadius: '999px',
+                                  background: 'rgba(255,255,255,0.06)',
+                                  border: '1px solid rgba(255,255,255,0.12)',
+                                  color: '#cbd5e1',
+                                  fontSize: '9.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Reset
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => copyAutoCaptureText('token', autoCaptureToken)}
+                                disabled={!autoCaptureToken}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '3px 8px',
+                                  borderRadius: '999px',
+                                  background: `rgba(${currentRankTier.primaryRgb}, 0.2)`,
+                                  border: `1px solid rgba(${currentRankTier.primaryRgb}, 0.45)`,
+                                  color: currentRankTier.highlightColor,
+                                  fontSize: '9.5px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {autoCaptureCopiedField === 'token' ? <Check size={10} /> : <Copy size={10} />}
+                                <span>{autoCaptureCopiedField === 'token' ? 'Tersalin' : 'Copy Token'}</span>
+                              </button>
+                            </div>
+                          </div>
+                          <code
+                            style={{
+                              display: 'block',
+                              fontSize: '10.5px',
+                              color: currentRankTier.highlightColor,
+                              background: '#02040a',
+                              padding: '7px 9px',
+                              borderRadius: '9px',
+                              border: '1px solid rgba(255,255,255,0.08)',
+                              wordBreak: 'break-all',
+                            }}
+                          >
+                            {autoCaptureTokenLoading ? 'Membuat token...' : autoCaptureToken || 'Menunggu token...'}
+                          </code>
+                        </div>
+                      </div>
+
+                      {/* 2. Panduan 4 Langkah Apple Shortcuts (Back Tap 2x) */}
+                      <div
+                        style={{
+                          padding: '11px 12px',
+                          borderRadius: '14px',
+                          background: 'rgba(10, 16, 30, 0.72)',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                          fontSize: '10.5px',
+                          color: '#cbd5e1',
+                          lineHeight: 1.55,
+                        }}
+                      >
+                        <strong style={{ display: 'block', fontSize: '11px', color: '#ffffff', marginBottom: '6px' }}>
+                          Cara Pasang di iPhone (Aplikasi Shortcuts / Pintasan):
+                        </strong>
+                        <ol style={{ paddingLeft: '16px', margin: 0, display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                          <li>
+                            Buka <b>Shortcuts</b> → tap <b>+</b> → beri nama <b>Catat Solo Quest</b>.
+                          </li>
+                          <li>
+                            Tambah aksi <b>Take Screenshot</b>, lalu aksi <b>Extract Text from Image</b> (input: <i>Screenshot</i>).
+                          </li>
+                          <li>
+                            Tambah aksi <b>Get Contents of URL</b> → tempel <b>URL</b> di atas → Method: <b>POST</b> → Request Body: <b>JSON</b> → isi 2 field:
+                            <br />• <code>token</code> (Text) = tempel <b>Token</b> di atas
+                            <br />• <code>text</code> (Text) = pilih <b>Text from Image</b>
+                          </li>
+                          <li>
+                            Tambah aksi <b>Get Dictionary Value</b> (key: <code>summary</code>) → lalu <b>Show Notification</b> (isi: <i>Dictionary Value</i>).
+                          </li>
+                          <li>
+                            Buka <b>Settings → Accessibility → Touch → Back Tap → Double Tap</b> → pilih <b>Catat Solo Quest</b>. Selesai!
+                          </li>
+                        </ol>
+                      </div>
+
+                      {/* 3. Simulator Tes Parser Langsung */}
+                      <div
+                        style={{
+                          padding: '11px 12px',
+                          borderRadius: '14px',
+                          background: 'rgba(4, 7, 16, 0.78)',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '8px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '5px' }}>
+                          <span style={{ fontSize: '10px', fontWeight: 800, color: '#ffffff' }}>
+                            Tes Simulator Struk OCR
+                          </span>
+                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                            {[
+                              {
+                                label: 'QRIS GoPay',
+                                sample: 'GoPay\nPembayaran QRIS Berhasil\nTotal Pembayaran\nRp 35.000\nMerchant: Kopi Kenangan',
+                              },
+                              {
+                                label: 'myBCA',
+                                sample: 'myBCA\nTransfer Berhasil\nNominal\nIDR 125.000,00\nPenerima\nAlfamart Sudirman\nBiaya Admin Rp 0',
+                              },
+                              {
+                                label: 'Masuk SeaBank',
+                                sample: 'SeaBank\nTransfer Masuk Berhasil\nJumlah\nRp 500.000\nDari: PT Karya Digital',
+                              },
+                            ].map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => {
+                                  setAutoCaptureTestText(preset.sample)
+                                  setAutoCaptureTestResult(null)
+                                }}
+                                style={{
+                                  padding: '3px 7px',
+                                  borderRadius: '999px',
+                                  background: 'rgba(255,255,255,0.06)',
+                                  border: '1px solid rgba(255,255,255,0.1)',
+                                  color: '#cbd5e1',
+                                  fontSize: '9px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <textarea
+                          value={autoCaptureTestText}
+                          onChange={(e) => setAutoCaptureTestText(e.target.value)}
+                          rows={3}
+                          placeholder="Paste contoh teks struk QRIS / M-Banking..."
+                          style={{
+                            width: '100%',
+                            padding: '8px 10px',
+                            borderRadius: '10px',
+                            background: '#02040a',
+                            border: '1px solid rgba(255,255,255,0.12)',
+                            color: '#f8fafc',
+                            fontSize: '11px',
+                            lineHeight: 1.45,
+                            resize: 'vertical',
+                          }}
+                        />
+
+                        {autoCaptureTestResult && (
+                          <div
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: '10px',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              background: autoCaptureTestResult.ok ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
+                              border: autoCaptureTestResult.ok
+                                ? '1px solid rgba(52, 211, 153, 0.4)'
+                                : '1px solid rgba(251, 113, 133, 0.4)',
+                              color: autoCaptureTestResult.ok ? '#a7f3d0' : '#fda4af',
+                            }}
+                          >
+                            {autoCaptureTestResult.text}
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={runAutoCaptureSimulator}
+                          disabled={autoCaptureTestBusy || !autoCaptureToken || !autoCaptureTestText.trim()}
+                          style={{
+                            width: '100%',
+                            padding: '10px 12px',
+                            borderRadius: '12px',
+                            border: 'none',
+                            background: `linear-gradient(135deg, ${currentRankTier.primaryColor}, ${currentRankTier.highlightColor})`,
+                            color: '#030712',
+                            fontSize: '11.5px',
+                            fontWeight: 900,
+                            cursor: autoCaptureTestBusy ? 'wait' : 'pointer',
+                            opacity: autoCaptureTestBusy || !autoCaptureToken ? 0.65 : 1,
+                          }}
+                        >
+                          {autoCaptureTestBusy ? 'Memproses & Mencatat...' : 'Tes & Catat ke Finance Vault'}
+                        </button>
+                      </div>
+                    </>
+                  )
+                })()}
               </motion.div>
             </>
           )}
