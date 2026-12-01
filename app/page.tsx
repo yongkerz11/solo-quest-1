@@ -2624,6 +2624,9 @@ export default function Page() {
   const [activeFinanceSheet, setActiveFinanceSheet] = useState<null | 'target' | 'log' | 'salary' | 'editGoal' | 'editBucket' | 'editLog' | 'autoCapture'>(null)
   const [autoCaptureToken, setAutoCaptureToken] = useState<string>('')
   const [autoCaptureTokenLoading, setAutoCaptureTokenLoading] = useState<boolean>(false)
+  const [autoCaptureOwnerInput, setAutoCaptureOwnerInput] = useState<string>('')
+  const [autoCaptureOwnerSaving, setAutoCaptureOwnerSaving] = useState<boolean>(false)
+  const [autoCaptureOwnerSaved, setAutoCaptureOwnerSaved] = useState<boolean>(false)
   const [autoCaptureCopiedField, setAutoCaptureCopiedField] = useState<null | 'url' | 'token'>(null)
   const [autoCaptureTestText, setAutoCaptureTestText] = useState<string>(
     'GoPay\nPembayaran QRIS Berhasil\nTotal Pembayaran\nRp 35.000\nMerchant: Kopi Kenangan'
@@ -4307,11 +4310,43 @@ export default function Page() {
       const data = await res.json()
       if (data?.ok && data?.token) {
         setAutoCaptureToken(data.token)
+        if (Array.isArray(data.ownerNames)) {
+          setAutoCaptureOwnerInput(data.ownerNames.join(', '))
+        }
       }
     } catch (e) {
       console.error('ensureAutoCaptureToken error:', e)
     } finally {
       setAutoCaptureTokenLoading(false)
+    }
+  }
+
+  const saveAutoCaptureOwnerNames = async () => {
+    if (!currentUser?.id) return
+    setAutoCaptureOwnerSaving(true)
+    setAutoCaptureOwnerSaved(false)
+    try {
+      const res = await fetch('/api/finance/auto-capture', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUser.id,
+          username: currentUser.username || '',
+          ownerNames: autoCaptureOwnerInput,
+        }),
+      })
+      const data = await res.json()
+      if (data?.ok) {
+        if (Array.isArray(data.ownerNames)) {
+          setAutoCaptureOwnerInput(data.ownerNames.join(', '))
+        }
+        setAutoCaptureOwnerSaved(true)
+        setTimeout(() => setAutoCaptureOwnerSaved(false), 2200)
+      }
+    } catch (e) {
+      console.error('saveAutoCaptureOwnerNames error:', e)
+    } finally {
+      setAutoCaptureOwnerSaving(false)
     }
   }
 
@@ -11678,6 +11713,53 @@ export default function Page() {
                           >
                             {autoCaptureTokenLoading ? 'Membuat token...' : autoCaptureToken || 'Menunggu token...'}
                           </code>
+                        </div>
+
+                        <div style={{ paddingTop: '4px', borderTop: '1px solid rgba(255,255,255,0.07)' }}>
+                          <span style={{ display: 'block', fontSize: '9.5px', fontWeight: 800, color: '#94a3b8', letterSpacing: '0.08em', marginBottom: '4px' }}>
+                            3. NAMA REKENING KAMU (DETEKSI UANG MASUK)
+                          </span>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <input
+                              type="text"
+                              value={autoCaptureOwnerInput}
+                              onChange={(e) => setAutoCaptureOwnerInput(e.target.value)}
+                              placeholder="Contoh: DEANDRA PEPE YONGKER"
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                padding: '7px 9px',
+                                borderRadius: '9px',
+                                background: '#02040a',
+                                border: '1px solid rgba(255,255,255,0.12)',
+                                color: '#f8fafc',
+                                fontSize: '11px',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={saveAutoCaptureOwnerNames}
+                              disabled={autoCaptureOwnerSaving}
+                              style={{
+                                padding: '7px 12px',
+                                borderRadius: '9px',
+                                border: 'none',
+                                background: autoCaptureOwnerSaved
+                                  ? '#10b981'
+                                  : `linear-gradient(135deg, ${currentRankTier.primaryColor}, ${currentRankTier.highlightColor})`,
+                                color: '#030712',
+                                fontSize: '10.5px',
+                                fontWeight: 900,
+                                cursor: 'pointer',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {autoCaptureOwnerSaving ? '...' : autoCaptureOwnerSaved ? 'Tersimpan' : 'Simpan'}
+                            </button>
+                          </div>
+                          <span style={{ display: 'block', fontSize: '9px', color: '#64748b', marginTop: '4px', lineHeight: 1.35 }}>
+                            Jika di bukti transfer kolom <b>Penerima</b> adalah nama ini, otomatis dicatat sebagai <b>[Masuk] +Rp</b>! (Pisahkan dengan koma jika punya beberapa nama.)
+                          </span>
                         </div>
                       </div>
 

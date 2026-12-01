@@ -319,7 +319,62 @@ export function matchBucketId(
   return buckets[0].id
 }
 
-export function parseIndonesianFinanceText(rawText: string): ParsedFinanceReceipt | null {
+function extractFieldByLabels(
+  lines: string[],
+  labelRegex: RegExp,
+  tableLabelLine: RegExp,
+  noiseLine: RegExp,
+  isValidCandidate: (val: string) => boolean
+): string | null {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const match = line.match(labelRegex)
+    if (match) {
+      const inlineVal = (match[1] || '').trim()
+      if (isValidCandidate(inlineVal)) {
+        return cleanMerchantName(inlineVal)
+      }
+      const next = (lines[i + 1] || '').trim()
+      if (isValidCandidate(next)) {
+        return cleanMerchantName(next)
+      }
+      if (tableLabelLine.test(next)) {
+        let j = i + 1
+        while (j < lines.length && (tableLabelLine.test(lines[j]) || noiseLine.test(lines[j]))) {
+          j++
+        }
+        if (j < lines.length && isValidCandidate(lines[j])) {
+          return cleanMerchantName(lines[j])
+        }
+      }
+    }
+  }
+  return null
+}
+
+function matchesOwnerName(partyName: string | null, ownerNames: string[]): boolean {
+  if (!partyName || !ownerNames.length) return false
+  const normParty = partyName.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (normParty.length < 3) return false
+
+  for (const rawOwner of ownerNames) {
+    const normOwner = rawOwner.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
+    if (normOwner.length < 3) continue
+    if (normParty.includes(normOwner) || normOwner.includes(normParty)) return true
+
+    const ownerWords = normOwner.split(' ').filter((w) => w.length >= 3)
+    const partyWords = normParty.split(' ').filter((w) => w.length >= 3)
+    const overlap = ownerWords.filter((w) => partyWords.includes(w))
+    if (ownerWords.length >= 2 && overlap.length >= 2) return true
+    if (ownerWords.length === 1 && overlap.length === 1 && ownerWords[0].length >= 5) return true
+  }
+  return false
+}
+
+export function parseIndonesianFinanceText(
+  rawText: string,
+  options?: { ownerNames?: string[] }
+): ParsedFinanceReceipt | null {
   const normalized = (rawText || '').replace(/\r/g, '\n').trim()
   if (!normalized) return null
 
@@ -332,8 +387,52 @@ export function parseIndonesianFinanceText(rawText: string): ParsedFinanceReceip
   if (amount <= 0) return null
 
   const sourceApp = detectSourceApp(normalized)
-  const type = detectTransactionType(normalized, lines)
-  const merchant = extractMerchant(lines, sourceApp, type)
+  let type = detectTransactionType(normalized, lines)
+
+  const tableLabelLine =
+    /^(pengakuisisi|acquirer|lokasi\s*merchant|lokasi|kota\s*merchant|merchant\s*pan|customer\s*pan|terminal\s*id|merchant\s*id|dari|ke|kepada|pembayaran\s*ke|penerima|tujuan|rrn|ref|no\.?\s*ref|referensi|id\s*transaksi|tanggal|waktu|nominal|total|total\s*bayar|total\s*pembayaran|total\s*transaksi|biaya\s*admin|metode\s*pembayaran|metode\s*transfer|sumber\s*dana|rekening\s*sumber|pengirim|status|jenis\s*transaksi|catatan|berita)$/i
+  const noiseLine =
+    /^(berhasil|sukses|ok|back|qr|bca|mybca|gopay|dana|ovo|shopeepay|mandiri|brimo|seabank|jago|wib|wita|wit|transaksi\s*berhasil|pembayaran\s*(qris\s*)?berhasil|transfer\s*berhasil!?|transfer\s*rupiah|detail\s*transaksi|rincian\s*transaksi|bagikan|selesai|tutup|unduh|simpan|bukti\s*transaksi|qris|idr|rp\.?|total|nominal|biaya\s*admin|metode\s*pembayaran|sumber\s*dana|tanggal|waktu|no\.?\s*ref|id\s*transaksi|\d{1,2}[:.]\d{2}|[\d\s.,:/-]+)$/i
+  const isValidParty = (val: string): boolean => {
+    const t = val.trim()
+    if (t.length < 2 || t.length > 48) return false
+    if (tableLabelLine.test(t) || noiseLine.test(t)) return false
+    if (/^(rp\.?|idr)\s*\d/i.test(t)) return false
+    if (/^\d{4,}\*+\d+/.test(t) || /^bank\s+[a-z]+\s*-/i.test(t)) return false
+    return /[a-zA-Z]{2,}/.test(t)
+  }
+
+  const recipient = extractFieldByLabels(
+    lines,
+    /^(?:penerima|nama\s*penerima|tujuan|pembayaran\s*ke|bayar\s*ke|dikirim\s*ke|kepada|ke|merchant|nama\s*merchant)\s*[:\-]?\s*(.*)$/i,
+    tableLabelLine,
+    noiseLine,
+    isValidParty
+  )
+  const sender = extractFieldByLabels(
+    lines,
+    /^(?:rekening\s*sumber|sumber\s*dana|pengirim|nama\s*pengirim|dari)\s*[:\-]?\s*(.*)$/i,
+    tableLabelLine,
+    noiseLine,
+    isValidParty
+  )
+
+  const ownerNames = (options?.ownerNames || []).map((s) => s.trim()).filter((s) => s.length >= 3)
+  let merchant = extractMerchant(lines, sourceApp, type)
+
+  if (ownerNames.length > 0) {
+    const recipientIsOwner = matchesOwnerName(recipient, ownerNames)
+    const senderIsOwner = matchesOwnerName(sender, ownerNames)
+
+    if (recipientIsOwner && !senderIsOwner) {
+      type = 'income'
+      merchant = sender ? `Dari ${sender}` : 'Transfer Masuk'
+    } else if (senderIsOwner && !recipientIsOwner) {
+      type = 'expense'
+      if (recipient) merchant = recipient
+    }
+  }
+
   const suggestedBucketCategory = suggestBucketCategory(`${merchant} ${normalized}`)
 
   const prefix = sourceApp !== 'Auto-Capture' && !merchant.toLowerCase().includes(sourceApp.toLowerCase())

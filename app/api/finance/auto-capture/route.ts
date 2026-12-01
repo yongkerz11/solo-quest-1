@@ -16,6 +16,7 @@ interface TokenRecord {
   token: string
   userId: string
   username: string
+  ownerNames: string[]
 }
 
 function getJakartaDateIso(now = new Date()): string {
@@ -44,41 +45,64 @@ async function resolveToken(token: string): Promise<TokenRecord | null> {
   if (!clean || clean.length < 10) return null
   const rowId = `${FINANCE_TOKEN_PREFIX}${clean}`
   const res = await supabaseRest(
-    `user_quests?id=eq.${encodeURIComponent(rowId)}&select=user_id,username`
+    `user_quests?id=eq.${encodeURIComponent(rowId)}&select=user_id,username,workout_exercises`
   )
   if (!res.ok) return null
-  const rows = (await res.json()) as Array<{ user_id?: string; username?: string }>
+  const rows = (await res.json()) as Array<{
+    user_id?: string
+    username?: string
+    workout_exercises?: Array<{ ownerNames?: string[] }>
+  }>
   if (!Array.isArray(rows) || !rows[0]?.user_id) return null
+  const meta = Array.isArray(rows[0].workout_exercises) ? rows[0].workout_exercises[0] : undefined
+  const ownerNames = Array.isArray(meta?.ownerNames) ? meta.ownerNames.filter((s) => typeof s === 'string') : []
   return {
     token: clean,
     userId: rows[0].user_id,
     username: rows[0].username || '',
+    ownerNames,
   }
 }
 
-async function fetchUserToken(userId: string): Promise<string | null> {
+async function fetchUserTokenRecord(userId: string): Promise<{ token: string; ownerNames: string[] } | null> {
   const res = await supabaseRest(
-    `user_quests?user_id=eq.${encodeURIComponent(userId)}&category=eq.${encodeURIComponent(FINANCE_TOKEN_CATEGORY)}&select=id&limit=1`
+    `user_quests?user_id=eq.${encodeURIComponent(userId)}&category=eq.${encodeURIComponent(FINANCE_TOKEN_CATEGORY)}&select=id,workout_exercises&limit=1`
   )
   if (!res.ok) return null
-  const rows = (await res.json()) as Array<{ id?: string }>
+  const rows = (await res.json()) as Array<{
+    id?: string
+    workout_exercises?: Array<{ ownerNames?: string[] }>
+  }>
   if (!Array.isArray(rows) || !rows[0]?.id) return null
-  return rows[0].id.replace(FINANCE_TOKEN_PREFIX, '')
+  const meta = Array.isArray(rows[0].workout_exercises) ? rows[0].workout_exercises[0] : undefined
+  return {
+    token: rows[0].id.replace(FINANCE_TOKEN_PREFIX, ''),
+    ownerNames: Array.isArray(meta?.ownerNames) ? meta.ownerNames.filter((s) => typeof s === 'string') : [],
+  }
 }
 
-async function createOrRotateUserToken(userId: string, username: string, rotate: boolean): Promise<string> {
-  if (!rotate) {
-    const existing = await fetchUserToken(userId)
-    if (existing) return existing
-  } else {
-    // Delete previous token rows for this user
+async function createOrRotateUserToken(
+  userId: string,
+  username: string,
+  rotate: boolean,
+  explicitOwnerNames?: string[]
+): Promise<{ token: string; ownerNames: string[] }> {
+  const existing = await fetchUserTokenRecord(userId)
+  const preservedOwnerNames =
+    explicitOwnerNames !== undefined ? explicitOwnerNames : existing?.ownerNames || []
+
+  if (!rotate && existing && explicitOwnerNames === undefined) {
+    return existing
+  }
+
+  const token = !rotate && existing ? existing.token : `sq_${crypto.randomBytes(12).toString('hex')}`
+  if (rotate) {
     await supabaseRest(
       `user_quests?user_id=eq.${encodeURIComponent(userId)}&category=eq.${encodeURIComponent(FINANCE_TOKEN_CATEGORY)}`,
       { method: 'DELETE' }
     )
   }
 
-  const token = `sq_${crypto.randomBytes(12).toString('hex')}`
   const rowId = `${FINANCE_TOKEN_PREFIX}${token}`
   const payload = {
     id: rowId,
@@ -91,7 +115,7 @@ async function createOrRotateUserToken(userId: string, username: string, rotate:
     done: false,
     schedule: [],
     completed_dates: [],
-    workout_exercises: [{ createdAt: Date.now() }],
+    workout_exercises: [{ createdAt: Date.now(), ownerNames: preservedOwnerNames }],
     updated_at: new Date().toISOString(),
   }
 
@@ -104,7 +128,7 @@ async function createOrRotateUserToken(userId: string, username: string, rotate:
     const errText = await res.text().catch(() => '')
     throw new Error(`Gagal menyimpan token ke cloud (${res.status}): ${errText}`)
   }
-  return token
+  return { token, ownerNames: preservedOwnerNames }
 }
 
 async function loadCloudVaultServer(userId: string): Promise<FinanceVaultState> {
@@ -171,12 +195,45 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'userId wajib diisi' }, { status: 400 })
     }
 
-    const token = await createOrRotateUserToken(userId, username, rotate)
-    return NextResponse.json({ ok: true, token })
+    const result = await createOrRotateUserToken(userId, username, rotate)
+    return NextResponse.json({ ok: true, token: result.token, ownerNames: result.ownerNames })
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal error'
     console.error('GET /api/finance/auto-capture error:', err)
     return NextResponse.json({ error: msg }, { status: 500 })
+  }
+}
+
+/**
+ * PATCH /api/finance/auto-capture
+ * Saves the user's account holder name(s) so incoming transfer screenshots (where Penerima === owner)
+ * are automatically recognized as Income (+).
+ */
+export async function PATCH(request: Request) {
+  try {
+    const body = await request.json()
+    const userId = String(body?.userId || '').trim()
+    const username = String(body?.username || '').trim()
+    const rawNames = Array.isArray(body?.ownerNames)
+      ? body.ownerNames
+      : String(body?.ownerNames || '')
+          .split(',')
+          .map((s: string) => s.trim())
+    const ownerNames = rawNames
+      .map((s: unknown) => String(s || '').trim())
+      .filter((s: string) => s.length >= 3)
+      .slice(0, 6)
+
+    if (!userId) {
+      return NextResponse.json({ ok: false, error: 'userId wajib diisi' }, { status: 400 })
+    }
+
+    const result = await createOrRotateUserToken(userId, username, false, ownerNames)
+    return NextResponse.json({ ok: true, token: result.token, ownerNames: result.ownerNames })
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Internal error'
+    console.error('PATCH /api/finance/auto-capture error:', err)
+    return NextResponse.json({ ok: false, error: msg }, { status: 500 })
   }
 }
 
@@ -224,7 +281,11 @@ export async function POST(request: Request) {
       )
     }
 
-    const parsed = parseIndonesianFinanceText(rawText)
+    const ownerNamesForParse = [
+      ...tokenRec.ownerNames,
+      ...(tokenRec.username && tokenRec.username.length >= 4 ? [tokenRec.username] : []),
+    ]
+    const parsed = parseIndonesianFinanceText(rawText, { ownerNames: ownerNamesForParse })
     const finalAmount = overrideAmount || parsed?.amount || 0
     if (finalAmount <= 0) {
       return NextResponse.json(
