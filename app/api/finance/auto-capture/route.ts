@@ -290,8 +290,9 @@ export async function POST(request: Request) {
     }
 
     const sign = finalType === 'income' ? '+' : '-'
+    const dirLabel = finalType === 'income' ? '[Masuk]' : '[Keluar]'
     const bucketLabel = matchedBucket ? ` (${matchedBucket.name})` : ''
-    const summary = `Tercatat di Solo Quest: ${sign}${formatRupiahShort(finalAmount)} • ${finalNote}${bucketLabel}`
+    const summary = `${dirLabel} ${sign}${formatRupiahShort(finalAmount)} • ${finalNote}${bucketLabel}`
 
     return NextResponse.json({
       ok: true,

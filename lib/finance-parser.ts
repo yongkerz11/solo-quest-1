@@ -162,16 +162,49 @@ function extractBestAmount(lines: string[], fullText: string): { amount: number;
   return { amount: 0, confidence: 'medium' }
 }
 
-function detectTransactionType(fullText: string): 'expense' | 'income' {
+function detectTransactionType(fullText: string, lines: string[]): 'expense' | 'income' {
   const lower = fullText.toLowerCase()
-  const strongIncome =
-    /(transfer\s*masuk|uang\s*masuk|dana\s*masuk|berhasil\s*diterima|kamu\s*menerima|anda\s*menerima|diterima\s*dari|terima\s*uang|kredit\s*rekening|gaji\s*masuk|pencairan\s*berhasil|refund\s*berhasil|cashback\s*diterima)/i
-  const strongExpense =
-    /(pembayaran\s*(qris\s*)?berhasil|bayar\s*berhasil|transfer\s*berhasil|transaksi\s*berhasil|berhasil\s*dibayar|berhasil\s*dikirim|debit|total\s*bayar|penerima|ke\s*rekening|merchant|qris)/i
+  let incomeScore = 0
+  let expenseScore = 0
 
-  if (strongIncome.test(lower)) return 'income'
-  if (strongExpense.test(lower)) return 'expense'
-  if (/\+\s*rp\.?\s*\d/i.test(fullText)) return 'income'
+  // 1. Highest priority: explicit +/- currency signs (e.g. Livin' Mandiri "+Rp 500.000" / "-Rp 35.000", GoPay, SeaBank, Jago)
+  if (/(?:^|[\s(])\+\s*(?:rp\.?|idr)?\s*\d{1,3}(?:[.,]\d{3})+/im.test(fullText) || /(?:rp\.?|idr)\s*\+\s*\d/i.test(fullText)) {
+    incomeScore += 95
+  }
+  if (/(?:^|[\s(])[-−–]\s*(?:rp\.?|idr)\s*\d/im.test(fullText) || /(?:rp\.?|idr)\s*[-−]\s*\d/i.test(fullText)) {
+    expenseScore += 95
+  }
+
+  // 2. Bank Mutasi CR (Credit = Masuk) vs DB (Debit = Keluar) markers (BCA, myBCA, Mandiri, BNI, BRI)
+  const hasCr = lines.some((l) => /\b\d[\d.,]*\s*cr\b/i.test(l) || /\bcr\s*(?:rp\.?|idr)?\s*\d/i.test(l) || /^cr$/i.test(l))
+  const hasDb = lines.some((l) => /\b\d[\d.,]*\s*db\b/i.test(l) || /\bdb\s*(?:rp\.?|idr)?\s*\d/i.test(l) || /^db$/i.test(l))
+  if (hasCr && !hasDb) incomeScore += 90
+  if (hasDb && !hasCr) expenseScore += 90
+
+  // 3. Explicit Indonesian & English Income phrases
+  const strongIncomePatterns: Array<{ re: RegExp; weight: number }> = [
+    { re: /\b(transfer\s*masuk|uang\s*masuk|dana\s*masuk|saldo\s*masuk|masuk\s*ke\s*rekening|pemasukan|incoming\s*transfer)\b/i, weight: 85 },
+    { re: /\b(berhasil\s*diterima|kamu\s*menerima|anda\s*menerima|diterima\s*dari|terima\s*uang|terima\s*transfer|pembayaran\s*diterima|received\s*from|you\s*received)\b/i, weight: 80 },
+    { re: /\b(top\s*up\s*berhasil|isi\s*saldo\s*berhasil|saldo\s*bertambah|setor\s*tunai|pencairan\s*berhasil|refund\s*berhasil|cashback\s*(berhasil|diterima)|bunga\s*tabungan|gaji\s*masuk|payroll)\b/i, weight: 75 },
+    { re: /\b(mutasi\s*kredit|kredit\s*rekening|transaksi\s*kredit|credited)\b/i, weight: 70 },
+    { re: /\b(transfer\s*dari|diterima|pengirim)\b/i, weight: 30 },
+  ]
+  for (const p of strongIncomePatterns) {
+    if (p.re.test(lower)) incomeScore += p.weight
+  }
+
+  // 4. Explicit Indonesian & English Expense phrases (NOTE: exclude neutral words like "Transfer Berhasil" / "Penerima"!)
+  const strongExpensePatterns: Array<{ re: RegExp; weight: number }> = [
+    { re: /\b(uang\s*keluar|dana\s*keluar|transfer\s*keluar|pengeluaran|outgoing\s*transfer)\b/i, weight: 85 },
+    { re: /\b(pembayaran\s*(qris\s*)?berhasil|pembayaran\s*ke|bayar\s*ke|bayar\s*berhasil|berhasil\s*dibayar|berhasil\s*dikirim|dibayar\s*ke|dikirim\s*ke)\b/i, weight: 75 },
+    { re: /\b(qris|pengakuisisi|merchant\s*pan|total\s*bayar|total\s*pembayaran|total\s*tagihan|tarik\s*tunai|pembelian\s*berhasil)\b/i, weight: 65 },
+    { re: /\b(mutasi\s*debit|debit\s*rekening|transaksi\s*debit|debited)\b/i, weight: 70 },
+  ]
+  for (const p of strongExpensePatterns) {
+    if (p.re.test(lower)) expenseScore += p.weight
+  }
+
+  if (incomeScore > expenseScore) return 'income'
   return 'expense'
 }
 
@@ -299,7 +332,7 @@ export function parseIndonesianFinanceText(rawText: string): ParsedFinanceReceip
   if (amount <= 0) return null
 
   const sourceApp = detectSourceApp(normalized)
-  const type = detectTransactionType(normalized)
+  const type = detectTransactionType(normalized, lines)
   const merchant = extractMerchant(lines, sourceApp, type)
   const suggestedBucketCategory = suggestBucketCategory(`${merchant} ${normalized}`)
 
