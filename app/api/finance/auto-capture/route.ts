@@ -1,8 +1,9 @@
 import crypto from 'node:crypto'
 import { NextResponse } from 'next/server'
-import { parseIndonesianFinanceText, matchBucketId } from '@/lib/finance-parser'
+import { parseIndonesianFinanceText, matchBucketId, matchAccountId } from '@/lib/finance-parser'
 import { supabaseRest } from '@/lib/push-dispatcher'
 import {
+  DEFAULT_FINANCE_ACCOUNTS,
   DEFAULT_FINANCE_VAULT,
   type FinanceLogItem,
   type FinanceVaultState,
@@ -145,6 +146,7 @@ async function loadCloudVaultServer(userId: string): Promise<FinanceVaultState> 
         monthlyIncome: typeof payload.monthlyIncome === 'number' ? payload.monthlyIncome : DEFAULT_FINANCE_VAULT.monthlyIncome,
         buckets: Array.isArray(payload.buckets) && payload.buckets.length > 0 ? payload.buckets : DEFAULT_FINANCE_VAULT.buckets,
         goals: Array.isArray(payload.goals) ? payload.goals : DEFAULT_FINANCE_VAULT.goals,
+        accounts: Array.isArray(payload.accounts) && payload.accounts.length > 0 ? payload.accounts : DEFAULT_FINANCE_ACCOUNTS,
         logs: Array.isArray(payload.logs) ? payload.logs : [],
         updatedAt: typeof payload.updatedAt === 'number' ? payload.updatedAt : Date.parse(rows[0].updated_at || '') || 0,
       }
@@ -303,6 +305,9 @@ export async function POST(request: Request) {
     const suggestedCat = parsed?.suggestedBucketCategory || 'kebutuhan'
 
     const vault = await loadCloudVaultServer(tokenRec.userId)
+    const vaultAccounts = vault.accounts && vault.accounts.length > 0 ? vault.accounts : DEFAULT_FINANCE_ACCOUNTS
+    const accountId = matchAccountId(vaultAccounts, parsed?.sourceApp || '', rawText)
+    const matchedAccount = accountId ? vaultAccounts.find((a) => a.id === accountId) : undefined
     const bucketId =
       finalType === 'expense'
         ? matchBucketId(vault.buckets, `${finalNote} ${rawText}`, suggestedCat)
@@ -336,6 +341,7 @@ export async function POST(request: Request) {
       type: finalType,
       amount: finalAmount,
       bucketId,
+      accountId,
       note: finalNote,
       dateIso,
       createdAt: nowMs,
@@ -344,6 +350,7 @@ export async function POST(request: Request) {
     if (!dryRun) {
       const nextVault: FinanceVaultState = {
         ...vault,
+        accounts: vaultAccounts,
         logs: [newLog, ...vault.logs].slice(0, 300),
         updatedAt: nowMs,
       }
@@ -351,7 +358,9 @@ export async function POST(request: Request) {
     }
 
     const sign = finalType === 'income' ? '+' : '-'
-    const dirLabel = finalType === 'income' ? '[Masuk]' : '[Keluar]'
+    const dirLabel = finalType === 'income'
+      ? (matchedAccount ? `[Masuk • ${matchedAccount.name}]` : '[Masuk]')
+      : (matchedAccount ? `[Keluar • ${matchedAccount.name}]` : '[Keluar]')
     const bucketLabel = matchedBucket ? ` (${matchedBucket.name})` : ''
     const summary = `${dirLabel} ${sign}${formatRupiahShort(finalAmount)} • ${finalNote}${bucketLabel}`
 

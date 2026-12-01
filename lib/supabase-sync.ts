@@ -322,12 +322,20 @@ export interface FinanceSavingGoal {
   note?: string
 }
 
+export interface FinanceBankAccount {
+  id: string
+  name: string
+  initialBalance: number
+  color?: string
+}
+
 export interface FinanceLogItem {
   id: string
   type: 'saving' | 'expense' | 'income'
   amount: number
   bucketId?: string
   goalId?: string
+  accountId?: string
   note: string
   dateIso: string
   createdAt: number
@@ -337,9 +345,15 @@ export interface FinanceVaultState {
   monthlyIncome: number
   buckets: FinanceBudgetBucket[]
   goals: FinanceSavingGoal[]
+  accounts?: FinanceBankAccount[]
   logs: FinanceLogItem[]
   updatedAt: number
 }
+
+export const DEFAULT_FINANCE_ACCOUNTS: FinanceBankAccount[] = [
+  { id: 'acc-mandiri', name: 'Mandiri', initialBalance: 0, color: '#fbbf24' },
+  { id: 'acc-bca', name: 'BCA', initialBalance: 0, color: '#38bdf8' },
+]
 
 export const DEFAULT_FINANCE_VAULT: FinanceVaultState = {
   monthlyIncome: 3500000,
@@ -352,6 +366,7 @@ export const DEFAULT_FINANCE_VAULT: FinanceVaultState = {
     { id: 'g-darurat', title: 'Dana Darurat Hunter', targetAmount: 5000000, savedAmount: 0, monthlyTarget: 1000000, isPriority: true, note: 'Benteng pertahanan keuangan' },
     { id: 'g-gear', title: 'Target Impian / Upgrade Gear', targetAmount: 3500000, savedAmount: 0, monthlyTarget: 500000, isPriority: false, note: 'Alat kerja & self-reward' },
   ],
+  accounts: DEFAULT_FINANCE_ACCOUNTS,
   logs: [],
   updatedAt: 0,
 }
@@ -381,6 +396,7 @@ export async function fetchCloudFinanceVault(
       monthlyIncome: typeof payload.monthlyIncome === 'number' ? payload.monthlyIncome : DEFAULT_FINANCE_VAULT.monthlyIncome,
       buckets: Array.isArray(payload.buckets) ? payload.buckets : DEFAULT_FINANCE_VAULT.buckets,
       goals: Array.isArray(payload.goals) ? payload.goals : DEFAULT_FINANCE_VAULT.goals,
+      accounts: Array.isArray(payload.accounts) && payload.accounts.length > 0 ? payload.accounts : DEFAULT_FINANCE_ACCOUNTS,
       logs: Array.isArray(payload.logs) ? payload.logs : [],
       updatedAt: typeof payload.updatedAt === 'number' ? payload.updatedAt : Date.parse(data.updated_at || '') || 0,
     }

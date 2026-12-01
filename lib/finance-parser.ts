@@ -1,4 +1,4 @@
-import type { FinanceBudgetBucket } from './supabase-sync'
+import type { FinanceBankAccount, FinanceBudgetBucket } from './supabase-sync'
 
 export interface ParsedFinanceReceipt {
   amount: number
@@ -297,6 +297,35 @@ function suggestBucketCategory(text: string): 'kebutuhan' | 'hiburan' | 'tabunga
     return 'hiburan'
   }
   return 'kebutuhan'
+}
+
+export function matchAccountId(
+  accounts: FinanceBankAccount[] | undefined,
+  sourceApp: string,
+  fullText: string
+): string | undefined {
+  if (!accounts || accounts.length === 0) return undefined
+  const combined = `${sourceApp} ${fullText}`.toLowerCase()
+
+  // Prioritize explicit sourceApp detection first (most accurate for Livin' Mandiri vs BCA QRIS)
+  const srcLower = sourceApp.toLowerCase()
+  if (srcLower.includes('mandiri') || srcLower.includes('livin')) {
+    const mandiri = accounts.find((a) => /mandiri|livin/i.test(a.name) || a.id === 'acc-mandiri')
+    if (mandiri) return mandiri.id
+  }
+  if (srcLower.includes('bca') || srcLower.includes('blu')) {
+    const bca = accounts.find((a) => /\bbca\b|mybca|blu/i.test(a.name) || a.id === 'acc-bca')
+    if (bca) return bca.id
+  }
+
+  // Fallback: match any user-defined account name inside receipt text
+  for (const acc of accounts) {
+    const cleanName = acc.name.trim().toLowerCase()
+    if (cleanName.length >= 3 && combined.includes(cleanName)) {
+      return acc.id
+    }
+  }
+  return undefined
 }
 
 export function matchBucketId(

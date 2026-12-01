@@ -82,6 +82,8 @@ import {
   fetchCloudFinanceVault,
   saveCloudFinanceVault,
   DEFAULT_FINANCE_VAULT,
+  DEFAULT_FINANCE_ACCOUNTS,
+  type FinanceBankAccount,
   type FinanceBudgetBucket,
   type FinanceSavingGoal,
   type FinanceLogItem,
@@ -2621,7 +2623,12 @@ export default function Page() {
   } | null>(null)
   const [financeVault, setFinanceVault] = useState<FinanceVaultState>(DEFAULT_FINANCE_VAULT)
   const [financeTab, setFinanceTab] = useState<'goals' | 'budget' | 'history'>('goals')
-  const [activeFinanceSheet, setActiveFinanceSheet] = useState<null | 'target' | 'log' | 'salary' | 'editGoal' | 'editBucket' | 'editLog' | 'autoCapture'>(null)
+  const [activeFinanceSheet, setActiveFinanceSheet] = useState<null | 'target' | 'log' | 'salary' | 'editGoal' | 'editBucket' | 'editLog' | 'autoCapture' | 'accounts'>(null)
+  const [financeSelectedAccountId, setFinanceSelectedAccountId] = useState<string>('')
+  const [financeAccountFilter, setFinanceAccountFilter] = useState<string>('all')
+  const [editingLogAccountDraft, setEditingLogAccountDraft] = useState<string>('')
+  const [accountBalanceDrafts, setAccountBalanceDrafts] = useState<Record<string, string>>({})
+  const [newAccountNameDraft, setNewAccountNameDraft] = useState<string>('')
   const [autoCaptureToken, setAutoCaptureToken] = useState<string>('')
   const [autoCaptureTokenLoading, setAutoCaptureTokenLoading] = useState<boolean>(false)
   const [autoCaptureOwnerInput, setAutoCaptureOwnerInput] = useState<string>('')
@@ -4234,6 +4241,7 @@ export default function Page() {
             monthlyIncome: typeof parsed.monthlyIncome === 'number' ? parsed.monthlyIncome : DEFAULT_FINANCE_VAULT.monthlyIncome,
             buckets: Array.isArray(parsed.buckets) && parsed.buckets.length > 0 ? parsed.buckets : DEFAULT_FINANCE_VAULT.buckets,
             goals: Array.isArray(parsed.goals) ? parsed.goals : DEFAULT_FINANCE_VAULT.goals,
+            accounts: Array.isArray(parsed.accounts) && parsed.accounts.length > 0 ? parsed.accounts : DEFAULT_FINANCE_ACCOUNTS,
             logs: Array.isArray(parsed.logs) ? parsed.logs : [],
             updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
           }
@@ -6270,6 +6278,7 @@ export default function Page() {
       amount: parsedAmount,
       bucketId: financeLogType === 'expense' ? selectedBucket?.id : undefined,
       goalId: financeLogType === 'saving' ? selectedGoal?.id : undefined,
+      accountId: financeSelectedAccountId || undefined,
       note:
         financeNoteInput.trim() ||
         (financeLogType === 'saving'
@@ -6380,6 +6389,7 @@ export default function Page() {
             note,
             bucketId: editingLogTypeDraft === 'expense' ? editingLogBucketDraft : undefined,
             goalId: editingLogTypeDraft === 'saving' ? editingLogGoalDraft : undefined,
+            accountId: editingLogAccountDraft || undefined,
             dateIso: editingLogDateDraft || l.dateIso,
           }
         : l
@@ -6394,6 +6404,75 @@ export default function Page() {
     setActiveFinanceSheet(null)
     setEditingLogId(null)
     showToast('Transaksi berhasil diperbarui.')
+  }
+
+  const getVaultAccounts = (vault: FinanceVaultState): FinanceBankAccount[] =>
+    vault.accounts && vault.accounts.length > 0 ? vault.accounts : DEFAULT_FINANCE_ACCOUNTS
+
+  const resolveLogAccountId = (log: FinanceLogItem, accounts: FinanceBankAccount[]): string | undefined => {
+    if (log.accountId && accounts.some((a) => a.id === log.accountId)) return log.accountId
+    const lowerNote = (log.note || '').toLowerCase()
+    if (lowerNote.includes('mandiri') || lowerNote.includes('livin')) {
+      const m = accounts.find((a) => /mandiri|livin/i.test(a.name) || a.id === 'acc-mandiri')
+      if (m) return m.id
+    }
+    if (lowerNote.includes('bca') || lowerNote.includes('mybca')) {
+      const b = accounts.find((a) => /\bbca\b|mybca/i.test(a.name) || a.id === 'acc-bca')
+      if (b) return b.id
+    }
+    return undefined
+  }
+
+  const handleOpenAccountsSheet = () => {
+    const accs = getVaultAccounts(financeVault)
+    const drafts: Record<string, string> = {}
+    accs.forEach((a) => {
+      drafts[a.id] = a.initialBalance > 0 ? formatDigitsWithDots(a.initialBalance) : ''
+    })
+    setAccountBalanceDrafts(drafts)
+    setNewAccountNameDraft('')
+    setActiveFinanceSheet('accounts')
+  }
+
+  const handleSaveBankAccounts = () => {
+    const accs = getVaultAccounts(financeVault)
+    const updated = accs.map((a) => ({
+      ...a,
+      initialBalance: parseFormattedDigits(accountBalanceDrafts[a.id] ?? a.initialBalance),
+    }))
+    persistFinanceVault({
+      ...financeVault,
+      accounts: updated,
+    })
+    setActiveFinanceSheet(null)
+    showToast('Saldo awal rekening berhasil disimpan!')
+  }
+
+  const handleAddBankAccount = () => {
+    const cleanName = newAccountNameDraft.trim()
+    if (cleanName.length < 2) {
+      showToast('Masukkan nama rekening/e-wallet (minimal 2 huruf)')
+      return
+    }
+    const accs = getVaultAccounts(financeVault)
+    if (accs.some((a) => a.name.toLowerCase() === cleanName.toLowerCase())) {
+      showToast(`Rekening "${cleanName}" sudah ada.`)
+      return
+    }
+    const palette = ['#a855f7', '#34d399', '#f43f5e', '#fb923c']
+    const newAcc: FinanceBankAccount = {
+      id: `acc-${Date.now().toString(36)}`,
+      name: cleanName,
+      initialBalance: 0,
+      color: palette[accs.length % palette.length],
+    }
+    persistFinanceVault({
+      ...financeVault,
+      accounts: [...accs, newAcc],
+    })
+    setAccountBalanceDrafts((prev) => ({ ...prev, [newAcc.id]: '' }))
+    setNewAccountNameDraft('')
+    showToast(`Rekening "${cleanName}" ditambahkan!`)
   }
 
   const handleAddFinanceBucket = () => {
@@ -9387,6 +9466,50 @@ export default function Page() {
               </div>
 
               {/* Bottom Row: Smoked Keterangan Input + Compact Mode-Glow Save CTA */}
+              {/* Pilih Rekening (Mandiri / BCA / Umum) */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '9.5px', fontWeight: 800, color: '#94a3b8', marginRight: '2px' }}>Rekening:</span>
+                <button
+                  type="button"
+                  onClick={() => setFinanceSelectedAccountId('')}
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: '999px',
+                    fontSize: '10px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    background: financeSelectedAccountId === '' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.04)',
+                    border: financeSelectedAccountId === '' ? '1px solid rgba(255,255,255,0.4)' : '1px solid rgba(255,255,255,0.1)',
+                    color: financeSelectedAccountId === '' ? '#ffffff' : '#94a3b8',
+                  }}
+                >
+                  Umum
+                </button>
+                {getVaultAccounts(financeVault).map((acc) => {
+                  const isSel = financeSelectedAccountId === acc.id
+                  const accent = acc.color || currentRankTier.primaryColor
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setFinanceSelectedAccountId(acc.id)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        background: isSel ? `${accent}2b` : 'rgba(255,255,255,0.04)',
+                        border: isSel ? `1px solid ${accent}` : '1px solid rgba(255,255,255,0.1)',
+                        color: isSel ? '#ffffff' : '#cbd5e1',
+                      }}
+                    >
+                      {acc.name}
+                    </button>
+                  )
+                })}
+              </div>
+
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <input
                   type="text"
@@ -9469,10 +9592,32 @@ export default function Page() {
     const rankTint = `rgba(${currentRankTier.primaryRgb}, 0.13)`
     const parsedQuickAmount = parseFormattedDigits(financeAmountInput)
 
-    const filteredLogs = financeVault.logs.filter((l) =>
-      financeHistoryFilter === 'all' ? true : l.type === financeHistoryFilter
-    )
+    const vaultAccounts = getVaultAccounts(financeVault)
+    const accountStats = vaultAccounts.map((acc) => {
+      const accLogs = financeVault.logs.filter((l) => resolveLogAccountId(l, vaultAccounts) === acc.id)
+      const inflow = accLogs.filter((l) => l.type === 'income').reduce((s, l) => s + l.amount, 0)
+      const outflow = accLogs
+        .filter((l) => l.type === 'expense' || l.type === 'saving')
+        .reduce((s, l) => s + l.amount, 0)
+      return {
+        ...acc,
+        inflow,
+        outflow,
+        balance: acc.initialBalance + inflow - outflow,
+        count: accLogs.length,
+      }
+    })
+
+    const filteredLogs = financeVault.logs.filter((l) => {
+      const matchType = financeHistoryFilter === 'all' ? true : l.type === financeHistoryFilter
+      const matchAccount =
+        financeAccountFilter === 'all'
+          ? true
+          : resolveLogAccountId(l, vaultAccounts) === financeAccountFilter
+      return matchType && matchAccount
+    })
     const showMainSalaryInHistory =
+      financeAccountFilter === 'all' &&
       (financeHistoryFilter === 'all' || financeHistoryFilter === 'income') &&
       financeVault.monthlyIncome > 0
 
@@ -10022,6 +10167,103 @@ export default function Page() {
             <div>
               <span style={{ display: 'block', fontSize: '8.5px', color: '#94a3b8' }}>Keluar</span>
               <strong style={{ color: '#fcd34d' }}>{formatRupiah(monthlyExpenseTotal)}</strong>
+            </div>
+          </div>
+
+          {/* SALDO PER REKENING (MANDIRI • BCA • LAINNYA) */}
+          <div style={{ marginTop: '12px', paddingTop: '11px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '7px' }}>
+              <span style={{ fontSize: '9px', fontWeight: 800, letterSpacing: '0.1em', color: '#94a3b8', textTransform: 'uppercase' }}>
+                Saldo Rekening ({accountStats.length})
+              </span>
+              {!isFinanceViewOnly && (
+                <button
+                  type="button"
+                  onClick={handleOpenAccountsSheet}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    background: 'rgba(255,255,255,0.06)',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    color: '#cbd5e1',
+                    fontSize: '9px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Pencil size={8.5} />
+                  <span>Atur Saldo</span>
+                </button>
+              )}
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: `repeat(${Math.min(2, Math.max(1, accountStats.length))}, minmax(0, 1fr))`,
+                gap: '7px',
+              }}
+            >
+              {accountStats.map((acc) => {
+                const isSelectedAcc = financeAccountFilter === acc.id
+                const accent = acc.color || currentRankTier.primaryColor
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => {
+                      if (isSelectedAcc) {
+                        setFinanceAccountFilter('all')
+                      } else {
+                        setFinanceAccountFilter(acc.id)
+                        setFinanceTab('history')
+                      }
+                    }}
+                    style={{
+                      textAlign: 'left',
+                      padding: '9px 10px',
+                      borderRadius: '14px',
+                      background: isSelectedAcc ? `${accent}1e` : 'rgba(3, 6, 15, 0.72)',
+                      border: isSelectedAcc ? `1px solid ${accent}` : '1px solid rgba(255,255,255,0.09)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '3px',
+                      transition: 'border-color 0.18s ease, background 0.18s ease',
+                    }}
+                    title={`Tap untuk filter riwayat ${acc.name}`}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '10px', fontWeight: 900, color: accent }}>
+                        <span style={{ width: '6px', height: '6px', borderRadius: '999px', background: accent, boxShadow: `0 0 8px ${accent}` }} />
+                        {acc.name}
+                      </span>
+                      <span style={{ fontSize: '8.5px', fontWeight: 700, color: '#94a3b8' }}>
+                        {isSelectedAcc ? 'Filter Aktif' : `${acc.count} trx`}
+                      </span>
+                    </div>
+                    <strong
+                      style={{
+                        fontSize: '13.5px',
+                        fontWeight: 900,
+                        color: acc.balance < 0 ? '#fda4af' : '#ffffff',
+                        fontVariantNumeric: 'tabular-nums',
+                        letterSpacing: '-0.01em',
+                      }}
+                    >
+                      {acc.balance < 0 ? '-' : ''}
+                      {formatRupiah(Math.abs(acc.balance))}
+                    </strong>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '8.5px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                      <span style={{ color: '#7dd3fc' }}>+{formatRupiahCompact(acc.inflow).replace('Rp ', '')}</span>
+                      <span style={{ color: '#fcd34d' }}>-{formatRupiahCompact(acc.outflow).replace('Rp ', '')}</span>
+                    </div>
+                  </button>
+                )
+              })}
             </div>
           </div>
         </motion.div>
@@ -10617,6 +10859,25 @@ export default function Page() {
 
             {/* Filter Chips */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
+              {financeAccountFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setFinanceAccountFilter('all')}
+                  style={{
+                    flexShrink: 0,
+                    padding: '5px 10px',
+                    borderRadius: '999px',
+                    background: 'rgba(255,255,255,0.12)',
+                    border: '1px solid rgba(255,255,255,0.28)',
+                    color: '#ffffff',
+                    fontSize: '10px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {vaultAccounts.find((a) => a.id === financeAccountFilter)?.name || 'Bank'} ×
+                </button>
+              )}
               {(
                 [
                   { id: 'all', label: 'Semua' },
@@ -10672,6 +10933,8 @@ export default function Page() {
                   const color = isSav ? '#34d399' : isExp ? '#fbbf24' : '#38bdf8'
                   const sign = isExp ? '-' : '+'
                   const badge = isSav ? 'Tabung' : isExp ? 'Keluar' : 'Masuk'
+                  const resolvedAccId = resolveLogAccountId(log, vaultAccounts)
+                  const resolvedAcc = resolvedAccId ? vaultAccounts.find((a) => a.id === resolvedAccId) : undefined
                   return (
                     <div
                       key={log.id}
@@ -10683,6 +10946,7 @@ export default function Page() {
                         setEditingLogTypeDraft(log.type)
                         setEditingLogBucketDraft(log.bucketId || financeVault.buckets[0]?.id || '')
                         setEditingLogGoalDraft(log.goalId || financeVault.goals[0]?.id || '')
+                        setEditingLogAccountDraft(resolvedAccId || '')
                         setEditingLogDateDraft(log.dateIso)
                         setActiveFinanceSheet('editLog')
                       }}
@@ -10724,6 +10988,21 @@ export default function Page() {
                           >
                             {badge}
                           </span>
+                          {resolvedAcc && (
+                            <span
+                              style={{
+                                padding: '1px 6px',
+                                borderRadius: '5px',
+                                background: `${resolvedAcc.color || currentRankTier.primaryColor}20`,
+                                border: `1px solid ${resolvedAcc.color || currentRankTier.primaryColor}55`,
+                                color: resolvedAcc.color || currentRankTier.highlightColor,
+                                fontSize: '8.5px',
+                                fontWeight: 800,
+                              }}
+                            >
+                              {resolvedAcc.name}
+                            </span>
+                          )}
                           <span>{log.dateIso}</span>
                         </div>
                       </div>
@@ -10744,6 +11023,7 @@ export default function Page() {
                                 setEditingLogTypeDraft(log.type)
                                 setEditingLogBucketDraft(log.bucketId || financeVault.buckets[0]?.id || '')
                                 setEditingLogGoalDraft(log.goalId || financeVault.goals[0]?.id || '')
+                                setEditingLogAccountDraft(resolvedAccId || '')
                                 setEditingLogDateDraft(log.dateIso)
                                 setActiveFinanceSheet('editLog')
                               }}
@@ -11495,6 +11775,34 @@ export default function Page() {
                       </div>
                     )}
 
+                    {/* Rekening Bank */}
+                    <div>
+                      <span style={{ display: 'block', fontSize: '9.5px', color: '#94a3b8', marginBottom: '4px' }}>Rekening Bank:</span>
+                      <select
+                        value={editingLogAccountDraft}
+                        onChange={(e) => setEditingLogAccountDraft(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '10px 12px',
+                          borderRadius: '12px',
+                          background: '#04060e',
+                          border: '1px solid rgba(255,255,255,0.15)',
+                          color: '#ffffff',
+                          fontSize: '12px',
+                          outline: 'none',
+                        }}
+                      >
+                        <option value="" style={{ background: '#0a0f1d', color: '#ffffff' }}>
+                          Umum (Tanpa Rekening)
+                        </option>
+                        {vaultAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id} style={{ background: '#0a0f1d', color: '#ffffff' }}>
+                            {acc.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     {/* Catatan */}
                     <div>
                       <span style={{ display: 'block', fontSize: '9.5px', color: '#94a3b8', marginBottom: '4px' }}>Catatan Transaksi:</span>
@@ -11913,6 +12221,163 @@ export default function Page() {
                     </>
                   )
                 })()}
+
+                {activeFinanceSheet === 'accounts' && (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                      <div>
+                        <strong style={{ display: 'block', fontSize: '14px', fontWeight: 900, color: '#ffffff' }}>
+                          Atur Saldo Rekening Bank
+                        </strong>
+                        <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>
+                          Atur saldo awal Mandiri &amp; BCA — transaksi baru otomatis menambah/mengurangi
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveFinanceSheet(null)}
+                        style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        Tutup
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                      {accountStats.map((acc) => {
+                        const accent = acc.color || currentRankTier.primaryColor
+                        const draftVal = accountBalanceDrafts[acc.id] ?? ''
+                        const previewInitial = parseFormattedDigits(draftVal)
+                        const previewBalance = previewInitial + acc.inflow - acc.outflow
+                        return (
+                          <div
+                            key={acc.id}
+                            style={{
+                              padding: '10px 12px',
+                              borderRadius: '14px',
+                              background: 'rgba(4, 7, 16, 0.8)',
+                              border: `1px solid ${accent}44`,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', fontWeight: 900, color: accent }}>
+                                <span style={{ width: '7px', height: '7px', borderRadius: '999px', background: accent }} />
+                                {acc.name}
+                              </span>
+                              <span style={{ fontSize: '10px', fontWeight: 700, color: '#cbd5e1', fontVariantNumeric: 'tabular-nums' }}>
+                                Saldo live: <strong style={{ color: '#ffffff' }}>{formatRupiah(previewBalance)}</strong>
+                              </span>
+                            </div>
+
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '0 10px',
+                                borderRadius: '10px',
+                                background: '#02040a',
+                                border: '1px solid rgba(255,255,255,0.12)',
+                              }}
+                            >
+                              <span style={{ fontSize: '11px', fontWeight: 800, color: '#94a3b8' }}>Saldo Awal Rp</span>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draftVal}
+                                onChange={(e) =>
+                                  setAccountBalanceDrafts((prev) => ({
+                                    ...prev,
+                                    [acc.id]: formatDigitsWithDots(e.target.value),
+                                  }))
+                                }
+                                placeholder="0"
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  padding: '8px 0',
+                                  border: 'none',
+                                  outline: 'none',
+                                  background: 'transparent',
+                                  color: '#ffffff',
+                                  fontSize: '13.5px',
+                                  fontWeight: 900,
+                                  textAlign: 'right',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+
+                    {/* Tambah Rekening / E-Wallet Baru */}
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '14px',
+                        background: 'rgba(255,255,255,0.03)',
+                        border: '1px dashed rgba(255,255,255,0.14)',
+                        display: 'flex',
+                        gap: '6px',
+                      }}
+                    >
+                      <input
+                        type="text"
+                        value={newAccountNameDraft}
+                        onChange={(e) => setNewAccountNameDraft(e.target.value)}
+                        placeholder="Tambah rekening lain (misal: SeaBank, GoPay)"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          padding: '7px 10px',
+                          borderRadius: '9px',
+                          background: '#02040a',
+                          border: '1px solid rgba(255,255,255,0.12)',
+                          color: '#ffffff',
+                          fontSize: '11px',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddBankAccount}
+                        style={{
+                          padding: '7px 12px',
+                          borderRadius: '9px',
+                          background: 'rgba(255,255,255,0.1)',
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          color: '#ffffff',
+                          fontSize: '10.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                        }}
+                      >
+                        + Tambah
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleSaveBankAccounts}
+                      style={{
+                        width: '100%',
+                        padding: '11px',
+                        borderRadius: '12px',
+                        border: 'none',
+                        background: `linear-gradient(135deg, ${currentRankTier.primaryColor}, ${currentRankTier.highlightColor})`,
+                        color: '#030712',
+                        fontSize: '12px',
+                        fontWeight: 900,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Simpan Saldo Rekening
+                    </button>
+                  </>
+                )}
               </motion.div>
             </>
           )}
