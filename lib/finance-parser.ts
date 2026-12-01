@@ -12,7 +12,8 @@ export interface ParsedFinanceReceipt {
 }
 
 const SOURCE_APP_PATTERNS: Array<{ name: string; regex: RegExp }> = [
-  { name: 'myBCA', regex: /\b(mybca|bca\s*mobile|m-bca|flazz|klikbca|bank\s*central\s*asia)\b/i },
+  { name: 'myBCA', regex: /\b(mybca|klikbca)\b/i },
+  { name: 'BCA QRIS', regex: /\b(bca\s*mobile|m-bca|flazz|bank\s*central\s*asia|\bbca\b)\b/i },
   { name: "Livin' Mandiri", regex: /\b(livin|mandiri|livin'\s*by\s*mandiri)\b/i },
   { name: 'BRImo', regex: /\b(brimo|bank\s*bri|bri\s*virtual)\b/i },
   { name: 'BNI Mobile', regex: /\b(wondr|bni\s*mobile|bank\s*bni)\b/i },
@@ -27,8 +28,23 @@ const SOURCE_APP_PATTERNS: Array<{ name: string; regex: RegExp }> = [
 ]
 
 function detectSourceApp(text: string): string {
+  // BCA Mobile QRIS signature (even when watermark 'BCA' is faint in OCR)
+  if (/\bpengakuisisi\b/i.test(text) && /\b(customer\s*pan|merchant\s*pan|rrn)\b/i.test(text)) {
+    if (/\bbca\b/i.test(text) || /\bpembayaran\s*qris\s*berhasil\b/i.test(text)) {
+      return 'BCA QRIS'
+    }
+  }
+
+  // Strip acquirer/pengakuisisi value (e.g. "Pengakuisisi GOPAY") so merchant's QRIS acquirer isn't mistaken for user's app
+  const cleanedForApp = text
+    .replace(/pengakuisisi\s*[:\-]?\s*[a-z0-9\s.'-]+/gi, '')
+    .replace(/acquirer\s*[:\-]?\s*[a-z0-9\s.'-]+/gi, '')
+
   for (const item of SOURCE_APP_PATTERNS) {
-    if (item.regex.test(text)) return item.name
+    if (item.regex.test(cleanedForApp)) {
+      if (item.name === 'BCA QRIS' && !/\bqris\b/i.test(text)) return 'BCA'
+      return item.name
+    }
   }
   return 'Auto-Capture'
 }
@@ -163,35 +179,60 @@ function extractMerchant(lines: string[], sourceApp: string, type: 'expense' | '
   const labelRegex =
     /^(?:merchant|nama\s*merchant|penerima|tujuan|ke|kepada|bayar\s*ke|pembayaran\s*ke|dikirim\s*ke|pengirim|dari|toko|outlet|nama\s*penerima)\s*[:\-]?\s*(.*)$/i
 
+  const tableLabelLine =
+    /^(pengakuisisi|acquirer|lokasi\s*merchant|lokasi|kota\s*merchant|merchant\s*pan|customer\s*pan|terminal\s*id|merchant\s*id|dari|ke|kepada|pembayaran\s*ke|penerima|tujuan|rrn|ref|no\.?\s*ref|referensi|id\s*transaksi|tanggal|waktu|nominal|total|total\s*bayar|total\s*pembayaran|biaya\s*admin|metode\s*pembayaran|sumber\s*dana|status|jenis\s*transaksi|catatan|berita)$/i
+
   const noiseLine =
-    /^(berhasil|sukses|transaksi\s*berhasil|pembayaran\s*berhasil|transfer\s*berhasil|detail\s*transaksi|rincian\s*transaksi|bagikan|selesai|tutup|unduh|simpan|bukti\s*transaksi|qris|idr|rp\.?|total|nominal|biaya\s*admin|metode\s*pembayaran|sumber\s*dana|tanggal|waktu|no\.?\s*ref|id\s*transaksi|\d{1,2}[:.]\d{2}|[\d\s.,:/-]+)$/i
+    /^(berhasil|sukses|ok|back|qr|bca|mybca|gopay|dana|ovo|shopeepay|mandiri|brimo|seabank|jago|wib|wita|wit|transaksi\s*berhasil|pembayaran\s*(qris\s*)?berhasil|transfer\s*berhasil|detail\s*transaksi|rincian\s*transaksi|bagikan|selesai|tutup|unduh|simpan|bukti\s*transaksi|qris|idr|rp\.?|total|nominal|biaya\s*admin|metode\s*pembayaran|sumber\s*dana|tanggal|waktu|no\.?\s*ref|id\s*transaksi|monday|tuesday|wednesday|thursday|friday|saturday|sunday|senin|selasa|rabu|kamis|jumat|sabtu|minggu|\d{1,2}[:.]\d{2}|[\d\s.,:/-]+)$/i
+
+  const isValidMerchantCandidate = (val: string): boolean => {
+    const t = val.trim()
+    if (t.length < 2 || t.length > 48) return false
+    if (tableLabelLine.test(t) || noiseLine.test(t)) return false
+    if (/^(rp\.?|idr)\s*\d/i.test(t)) return false
+    if (/^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/.test(t)) return false
+    if (/^\d{4,}\*+\d+/.test(t)) return false // masked account/card number like 8720****61
+    if (/^[A-Z0-9]{16,}$/.test(t)) return false // long ref hex/alphanumeric string
+    if (/\b(jakarta|bandung|surabaya|bekasi|tangerang|depok|bogor|medan|semarang|makassar|yogyakarta|bali)\b.*\b(id|indonesia|\d{5})\b/i.test(t)) return false
+    return /[a-zA-Z]{2,}/.test(t)
+  }
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const match = line.match(labelRegex)
     if (match) {
       const inlineVal = (match[1] || '').trim()
-      if (inlineVal.length >= 2 && !noiseLine.test(inlineVal) && !/^(rp|idr)\s*\d/i.test(inlineVal)) {
+      if (isValidMerchantCandidate(inlineVal)) {
         return cleanMerchantName(inlineVal)
       }
-      // Check next line (very common in vertical mobile receipts!)
+
+      // Case A: Row-wise OCR -> value is on the very next line
       const next = (lines[i + 1] || '').trim()
-      if (next.length >= 2 && !noiseLine.test(next) && !/^(rp|idr)\s*\d/i.test(next)) {
+      if (isValidMerchantCandidate(next)) {
         return cleanMerchantName(next)
+      }
+
+      // Case B: Column-wise iOS Live Text OCR (e.g. BCA Mobile QRIS 2-column table)
+      // Left column labels are listed consecutively, followed immediately by right column values!
+      if (tableLabelLine.test(next)) {
+        let j = i + 1
+        while (j < lines.length && (tableLabelLine.test(lines[j]) || noiseLine.test(lines[j]))) {
+          j++
+        }
+        if (j < lines.length && isValidMerchantCandidate(lines[j])) {
+          return cleanMerchantName(lines[j])
+        }
       }
     }
   }
 
-  // Fallback: pick first clean merchant-like line (uppercase or title-cased text without currency/status noise)
+  // Fallback: pick first clean merchant-like line
   for (const line of lines) {
-    if (line.length < 3 || line.length > 44) continue
-    if (noiseLine.test(line)) continue
+    if (!isValidMerchantCandidate(line)) continue
     if (/(rp\.?|idr)\s*\d/i.test(line)) continue
     if (/\b(mybca|livin|brimo|seabank|gopay|dana|ovo|shopeepay|mandiri|bca\s*mobile|bank\s*jago|wi-?fi|5g|4g|lte)\b/i.test(line)) continue
     if (/^\d{1,2}\s+(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)/i.test(line)) continue
-    if (/[a-zA-Z]{3,}/.test(line)) {
-      return cleanMerchantName(line)
-    }
+    return cleanMerchantName(line)
   }
 
   if (type === 'income') return `Pemasukan ${sourceApp}`
