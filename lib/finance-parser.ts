@@ -198,6 +198,8 @@ function detectTransactionType(fullText: string, lines: string[]): 'expense' | '
   // 4. Explicit Indonesian & English Expense phrases (NOTE: exclude neutral words like "Transfer Berhasil" / "Penerima"!)
   const strongExpensePatterns: Array<{ re: RegExp; weight: number }> = [
     { re: /\b(uang\s*keluar|dana\s*keluar|transfer\s*keluar|pengeluaran|outgoing\s*transfer)\b/i, weight: 85 },
+    { re: /\b(m-transfer|transfer\s*antar\s*rekening|transfer\s*bca\s*virtual\s*account|transfer\s*virtual\s*account)\b/i, weight: 85 },
+    { re: /^ke\s+\d{6,}/im, weight: 80 },
     { re: /\b(pembayaran\s*(qris\s*)?berhasil|pembayaran\s*ke|bayar\s*ke|bayar\s*berhasil|berhasil\s*dibayar|berhasil\s*dikirim|dibayar\s*ke|dikirim\s*ke)\b/i, weight: 75 },
     { re: /\b(qris|pengakuisisi|merchant\s*pan|total\s*bayar|total\s*pembayaran|total\s*tagihan|tarik\s*tunai|pembelian\s*berhasil)\b/i, weight: 65 },
     { re: /\b(mutasi\s*debit|debit\s*rekening|transaksi\s*debit|debited)\b/i, weight: 70 },
@@ -386,12 +388,13 @@ function extractFieldByLabels(
 function matchesOwnerName(partyName: string | null, ownerNames: string[]): boolean {
   if (!partyName || !ownerNames.length) return false
   const normParty = partyName.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
-  if (normParty.length < 3) return false
+  if (normParty.length < 4) return false
 
   for (const rawOwner of ownerNames) {
     const normOwner = rawOwner.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
-    if (normOwner.length < 3) continue
-    if (normParty.includes(normOwner) || normOwner.includes(normParty)) return true
+    if (normOwner.length < 4) continue
+    if (normParty.includes(normOwner)) return true
+    if (normParty.length >= 6 && normOwner.includes(normParty)) return true
 
     const ownerWords = normOwner.split(' ').filter((w) => w.length >= 3)
     const partyWords = normParty.split(' ').filter((w) => w.length >= 3)
@@ -469,8 +472,9 @@ export function parseIndonesianFinanceText(
   if (ownerNames.length > 0) {
     const recipientIsOwner = matchesOwnerName(recipient, ownerNames)
     const senderIsOwner = matchesOwnerName(sender, ownerNames)
+    const isOutgoingReceipt = /\bm-transfer\b/i.test(normalized) || /^ke\s+\d{6,}/im.test(normalized)
 
-    if (recipientIsOwner && senderIsOwner) {
+    if ((recipientIsOwner && senderIsOwner) || (recipientIsOwner && !sender && isOutgoingReceipt)) {
       finalType = 'transfer'
       fromBankHint = detectBankHintFromSnippet(sourceApp)
       // Look at lines near Penerima/Tujuan to detect destination bank

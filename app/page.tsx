@@ -2648,30 +2648,23 @@ export default function Page() {
   const [financeLogType, setFinanceLogType] = useState<'saving' | 'expense' | 'income' | 'transfer'>('saving')
   const [financeAmountInput, setFinanceAmountInput] = useState<string>('')
   const [isFinanceFabOpen, setIsFinanceFabOpen] = useState<boolean>(false)
-  const [financeFabStyle, setFinanceFabStyle] = useState<'split' | 'portal' | 'mecha' | 'island' | 'arc'>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('solo_finance_fab_style')
-        if (saved && ['split', 'portal', 'mecha', 'island', 'arc'].includes(saved)) {
-          return saved as any
-        }
-      } catch {}
-    }
-    return 'portal'
-  })
+  const [financeFabStyle, setFinanceFabStyle] = useState<'split' | 'portal' | 'mecha' | 'island' | 'arc'>('portal')
   const [isNavAddMenuOpen, setIsNavAddMenuOpen] = useState<boolean>(false)
   const [isWeeklyCardFlipped, setIsWeeklyCardFlipped] = useState<boolean>(false)
-  const [heroPresenceMode, setHeroPresenceMode] = useState<'silent' | 'chrono' | 'aura' | 'domain'>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('solo_hero_presence_mode')
-        if (saved && ['silent', 'chrono', 'aura', 'domain'].includes(saved)) {
-          return saved as 'silent' | 'chrono' | 'aura' | 'domain'
-        }
-      } catch {}
-    }
-    return 'aura'
-  })
+  const [heroPresenceMode, setHeroPresenceMode] = useState<'silent' | 'chrono' | 'aura' | 'domain'>('aura')
+
+  useEffect(() => {
+    try {
+      const savedFab = localStorage.getItem('solo_finance_fab_style')
+      if (savedFab && ['split', 'portal', 'mecha', 'island', 'arc'].includes(savedFab)) {
+        setFinanceFabStyle(savedFab as 'split' | 'portal' | 'mecha' | 'island' | 'arc')
+      }
+      const savedHero = localStorage.getItem('solo_hero_presence_mode')
+      if (savedHero && ['silent', 'chrono', 'aura', 'domain'].includes(savedHero)) {
+        setHeroPresenceMode(savedHero as 'silent' | 'chrono' | 'aura' | 'domain')
+      }
+    } catch {}
+  }, [])
   const [heroModeWave, setHeroModeWave] = useState<{ id: number; x: number; y: number } | null>(null)
   const heroFxCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const heroAudioCtxRef = useRef<AudioContext | null>(null)
